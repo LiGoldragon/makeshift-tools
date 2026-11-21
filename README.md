@@ -506,3 +506,12 @@ The builder uses the packaged template and local font fallbacks. It writes
 each approved PNG byte for byte. The checker independently plans the image
 slots, then compares the exact page, assets, and manifest against the source.
 The stock HTML output remains available with the ordinary command.
+
+A later update can add sibling navigation. Pass both
+`--bundle-navigation /abs/RECEIPTS.json` and
+`--navigation-sha256 RECEIPTS_HEX_SHA256` to each build and check. The JSON is
+one array of three objects with `title` and `url` fields. Use exact page titles
+and private native artifact URLs already confirmed by the publisher's
+readback; the tools do not contact the provider. Pin the verified receipts
+independently. The page shows the two other titles as links in receipt
+order outside the proposal text, and its manifest records the receipt pin.

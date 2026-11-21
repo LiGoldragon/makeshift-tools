@@ -1834,7 +1834,7 @@
   (let [[positional options] (split-with #(not (str/starts-with? % "--")) args)
         [source artifact] positional
         directory? (and source (fs/directory? source))
-        bundle? (some #{book-bundle/limit-option} options)]
+        bundle? (book-bundle/requested? options)]
     (cond
       (or (not source) (> (count positional) 2) (not (fs/absolute? source)))
       (do (binding [*out* *err*]

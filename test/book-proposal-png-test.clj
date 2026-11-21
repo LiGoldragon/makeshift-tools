@@ -296,5 +296,66 @@
           (refuse reason (build path ["--bundle-limits" limits]))
           (is (not (fs/exists? path))))))))
 
+(deftest native-sibling-navigation-binds-all-six-directed-edges
+  (fs/with-temp-dir [directory {}]
+    (let [receipts (fs/path directory "receipts.json")
+          entries (mapv (fn [n] {:title (str "Drawn figures " n)
+                                :url (str "https://claude.ai/artifact/local-test-" n)})
+                        (range 1 4))
+          options ["--bundle-limits" "16000000,15000000,255,64000000"]
+          receipt-options (fn [rows]
+                            (spit (str receipts) (cheshire.core/generate-string rows))
+                            (into options ["--bundle-navigation" receipts "--navigation-sha256"
+                                           (#'book-bundle/sha256 (fs/read-all-bytes receipts))]))
+          check (fn [source out opts] (apply cli "book-check" source out opts))
+          build (fn [source out opts] (apply cli "book-build" source out opts))
+          opts (receipt-options entries)]
+      (doseq [[i entry] (map-indexed vector entries)]
+        (let [source (fs/path directory (str "source-" i))
+              initial (fs/path directory (str "initial-" i))
+              bundle (fs/path directory (str "bundle-" i))
+              page (fs/path bundle "index.html")
+              manifest (fs/path source "manifest.datom")]
+          (write-proposal! source "Proposal" :new "Opening.
+
+![Marks](marks.png)
+
+Ending.
+")
+          (spit (str manifest) (str/replace (slurp (str manifest)) "Drawn figures" (:title entry)))
+          (write-png! source "marks.png" first-png)
+          (let [built (build source initial options)] (is (zero? (:exit built)) (:err built)))
+          (let [built (build source bundle opts)] (is (zero? (:exit built)) (:err built)))
+          (when (fs/exists? page)
+            (let [html (slurp (str page))
+                  edges (mapv rest (re-seq #"<li><a href=\x22([^\x22]+)\x22>([^<]+)</a></li>" html))
+                  expected (mapv (juxt :url :title) (remove #{entry} entries))
+                  result (check source bundle opts)]
+              (is (= expected edges))
+              (is (zero? (:exit result)) (:err result))
+              (is (= (seq (fs/read-all-bytes (fs/path initial "image-0.png")))
+                     (seq (fs/read-all-bytes (fs/path bundle "image-0.png")))))
+              (is (= 1 (:exit (check source initial opts))))
+              (is (= 1 (:exit (check source bundle options))))
+              (spit (str page) (str/replace html (second (first expected)) "Wrong label"))
+              (is (= 1 (:exit (check source bundle opts))))
+              (spit (str page) (str/replace html (first (first expected)) (:url entry)))
+              (is (= 1 (:exit (check source bundle opts))))
+              (spit (str page) html)))))
+      (let [source (fs/path directory "source-0")
+            bundle (fs/path directory "bundle-0")]
+        (doseq [[name rows] [["missing" (pop entries)]
+                             ["duplicate-target" (assoc-in entries [1 :url] (:url (first entries)))]
+                             ["duplicate-title" (assoc-in entries [1 :title] (:title (first entries)))]
+                             ["bad-source-title" (assoc-in entries [0 :title] "Different book")]
+                             ["external-url" (assoc-in entries [1 :url] "https://example.invalid/not-an-artifact")]]]
+          (testing name
+            (let [refused (check source bundle (receipt-options rows))]
+              (is (= 1 (:exit refused)) (:err refused))
+              (is (str/includes? (:err refused) "book-bundle-navigation-")))))
+        (let [refused (check source bundle opts)]
+          (is (= 1 (:exit refused)) (:err refused))
+          (is (str/includes? (:err refused) "navigation-receipt-digest-mismatch")))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

@@ -2124,14 +2124,25 @@
 (def ^:private change-mark
   #"<ins>|<del>|class=\"(?:replacement|add|del|moved|shown|code-add|code-del|code-diff|figmark fig-add|figmark fig-del|move move-[a-z]+|record [a-z]+|row-add|row-del)\"")
 
+(defn- insert-after-book-heading [parts additional]
+  (let [heading (count (take-while #(re-find #"^<(?:meta|title|h1 class=\x22book-title\x22|p class=\x22book-subtitle\x22)" %) parts))]
+    (vec (concat (take heading parts) [additional] (drop heading parts)))))
+
+(def ^:dynamic *sibling-navigation* nil)
+
+(defn- sibling-navigation-html [links]
+  (str "<nav class=\"sibling-pages\" aria-label=\"Other volumes\"><ul>"
+       (apply str (for [{:keys [title url]} links]
+                    (str "<li><a href=\"" (esc-attr url) "\">" (esc title) "</a></li>")))
+       "</ul></nav>"))
+
 (defn with-colour-key
   "A page's parts with the colour key after its title and signature line, when
   the page is a presentation (it has a title) that carries a change mark."
   [parts]
   (if (and (some #(str/starts-with? % "<h1 class=\"book-title\">") parts)
            (some #(re-find change-mark %) parts))
-    (let [head (count (take-while #(re-find #"^<(?:meta|title|h1 class=\"book-title\"|p class=\"book-subtitle\")" %) parts))]
-      (vec (concat (take head parts) [colour-key] (drop head parts))))
+    (insert-after-book-heading parts colour-key)
     parts))
 
 (def ^:dynamic *figure-sink*
@@ -2598,7 +2609,10 @@
     (close-record)
     (when @in-module (append! "</article>"))
     (when @in-article (append! "</article>"))
-    (let [page (str (str/join "\n" (cond-> @out (not *move-context*) with-colour-key)) "\n" code)
+    (let [page (str (str/join "\n" (cond-> @out
+                               (not *move-context*) with-colour-key
+                               (and *sibling-navigation* (not *move-context*))
+                               (insert-after-book-heading (sibling-navigation-html *sibling-navigation*)))) "\n" code)
           errors (book-check/check-built-page page)]
       (when (seq errors)
         (throw (ex-info (str "built page check failed: " (pr-str errors))
@@ -2683,24 +2697,26 @@
                       {:kind :source-invalid :errors faults})))
     true))
 
-(defn- directory-bundle [directory prior limits]
+(defn- directory-bundle [directory prior {:keys [limits] :as options}]
   (let [plan (book-proposal/directory-page directory book-proposal/repository-root prior)
+        navigation (book-bundle/navigation (presentation-title (:source plan)) options)
         code (str/replace (read-text (fs/path script-dir "book-code.html"))
                           #"(?m)^<link[^>]+https://fonts\.googleapis\.com/[^>]+>\n" "")
-        page (binding [*proposal-image-html* #(figure-image-html (:alt-text %) (book-bundle/image-name %))]
+        page (binding [*proposal-image-html* #(figure-image-html (:alt-text %) (book-bundle/image-name %))
+                       *sibling-navigation* (:links navigation)]
                (render-directory directory plan code))
         {:keys [slots]} (probe-plan directory plan)
         faults (book-check/check-proposal-artifact (:images plan) slots page "img" book-bundle/image-name)]
     (when (seq faults)
       (throw (ex-info (str "book-bundle-placement-check-failed: " (pr-str faults)) {:errors faults})))
-    (book-bundle/check-page! page)
-    (book-bundle/prepare limits page (:images plan))))
+    (book-bundle/check-page! page navigation)
+    (book-bundle/prepare limits page (:images plan) navigation)))
 
 (defn directory-bundle-faults [directory bundle options]
   (try
-    (let [limits (book-bundle/limits options)
+    (let [{:keys [limits] :as inputs} (book-bundle/options options)
           prior (book-proposal/prior-options options)]
-      (book-bundle/verify! bundle limits (directory-bundle directory prior limits))
+      (book-bundle/verify! bundle limits (directory-bundle directory prior inputs))
       [])
     (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
     (catch java.io.IOException e [{:reason (ex-message e)}])))
@@ -2709,7 +2725,7 @@
   (let [args (vec args)]
     (when (< (count args) 2)
       (binding [*out* *err*]
-        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]\n       bb book-build.clj DIRECTORY NEW_BUNDLE --bundle-limits PAGE,BINARY,FILES,TOTAL [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
+        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]\n       bb book-build.clj DIRECTORY NEW_BUNDLE --bundle-limits PAGE,BINARY,FILES,TOTAL [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI] [--bundle-navigation RECEIPTS --navigation-sha256 SHA256]"))
       (System/exit 1))
     (let [[src-path out-path] args
           ci (.indexOf args "--code")
@@ -2723,11 +2739,11 @@
                 *figures-dir* (when (>= fi 0) (get args (inc fi)))
                 *ethos-zero* (if (>= ei 0) (get args (inc ei)) configured-ethos-zero)
                 *ethos-zero-real* (if (>= ri 0) (get args (inc ri)) configured-ethos-zero)]
-        (try (if-let [limits (book-bundle/limits (drop 2 args))]
+        (try (if-let [inputs (book-bundle/options (drop 2 args))]
                (do
                  (check-directory! src-path)
                  (book-bundle/write-new! out-path
-                   (directory-bundle src-path (book-proposal/prior-options (drop 2 args)) limits)))
+                   (directory-bundle src-path (book-proposal/prior-options (drop 2 args)) inputs)))
                (let [prior (book-proposal/prior-options (drop 2 args))
                    _ (when (and prior (not (fs/directory? src-path)))
                        (book-proposal/refuse "prior-proposal-requires-proposal-directory"))
