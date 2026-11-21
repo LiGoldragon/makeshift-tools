@@ -614,10 +614,14 @@
 
 (def ^:dynamic *source-path* nil)
 
+(defn- figure-image-html [alt-text source]
+  (str "<img class=\"data-figure\" style=\"display:block;max-width:100%;height:auto\" alt=\""
+       (esc-attr alt-text) "\" src=\"" (esc-attr source) "\">"))
+
 (defn- data-figure-html [content-type alt-text bytes]
-  (let [encoded (.encodeToString (java.util.Base64/getEncoder) bytes)]
-    (str "<img class=\"data-figure\" style=\"display:block;max-width:100%;height:auto\" alt=\""
-         (esc-attr alt-text) "\" src=\"data:" content-type ";base64," encoded "\">")))
+  (figure-image-html alt-text
+                     (str "data:" content-type ";base64,"
+                          (.encodeToString (java.util.Base64/getEncoder) bytes))))
 
 (defn- proposal-png-html [{:keys [alt-text bytes]}]
   (data-figure-html "image/png" alt-text bytes))
@@ -2623,15 +2627,17 @@
 (defn- build-directory [directory root prior code]
   (render-directory directory (book-proposal/directory-page directory root prior) code))
 
-(defn- probe-directory [directory root prior]
+(defn- probe-plan [directory plan]
   (let [sink (atom (sorted-map))
-        plan (book-proposal/directory-page directory root prior)
         code (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")
         slots (binding [*figure-sink* sink
                         *proposal-image-html* (fn [{:keys [slot]}]
                                                 (str "<span data-proposal-image-slot=\"" slot "\"></span>"))]
                 (render-directory directory plan code))]
     {:slots slots :images (:images plan) :figures @sink}))
+
+(defn- probe-directory [directory root prior]
+  (probe-plan directory (book-proposal/directory-page directory root prior)))
 
 (defn directory-figures
   "The figures the page of a proposal directory wants, {number {:lines :mermaid?}} in the
@@ -2677,11 +2683,33 @@
                       {:kind :source-invalid :errors faults})))
     true))
 
+(defn- directory-bundle [directory prior limits]
+  (let [plan (book-proposal/directory-page directory book-proposal/repository-root prior)
+        code (str/replace (read-text (fs/path script-dir "book-code.html"))
+                          #"(?m)^<link[^>]+https://fonts\.googleapis\.com/[^>]+>\n" "")
+        page (binding [*proposal-image-html* #(figure-image-html (:alt-text %) (book-bundle/image-name %))]
+               (render-directory directory plan code))
+        {:keys [slots]} (probe-plan directory plan)
+        faults (book-check/check-proposal-artifact (:images plan) slots page "img" book-bundle/image-name)]
+    (when (seq faults)
+      (throw (ex-info (str "book-bundle-placement-check-failed: " (pr-str faults)) {:errors faults})))
+    (book-bundle/check-page! page)
+    (book-bundle/prepare limits page (:images plan))))
+
+(defn directory-bundle-faults [directory bundle options]
+  (try
+    (let [limits (book-bundle/limits options)
+          prior (book-proposal/prior-options options)]
+      (book-bundle/verify! bundle limits (directory-bundle directory prior limits))
+      [])
+    (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
+    (catch java.io.IOException e [{:reason (ex-message e)}])))
+
 (defn -main [& args]
   (let [args (vec args)]
     (when (< (count args) 2)
       (binding [*out* *err*]
-        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
+        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]\n       bb book-build.clj DIRECTORY NEW_BUNDLE --bundle-limits PAGE,BINARY,FILES,TOTAL [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
       (System/exit 1))
     (let [[src-path out-path] args
           ci (.indexOf args "--code")
@@ -2695,7 +2723,12 @@
                 *figures-dir* (when (>= fi 0) (get args (inc fi)))
                 *ethos-zero* (if (>= ei 0) (get args (inc ei)) configured-ethos-zero)
                 *ethos-zero-real* (if (>= ri 0) (get args (inc ri)) configured-ethos-zero)]
-        (try (let [prior (book-proposal/prior-options (drop 2 args))
+        (try (if-let [limits (book-bundle/limits (drop 2 args))]
+               (do
+                 (check-directory! src-path)
+                 (book-bundle/write-new! out-path
+                   (directory-bundle src-path (book-proposal/prior-options (drop 2 args)) limits)))
+               (let [prior (book-proposal/prior-options (drop 2 args))
                    _ (when (and prior (not (fs/directory? src-path)))
                        (book-proposal/refuse "prior-proposal-requires-proposal-directory"))
                    code (read-text code-path)
@@ -2705,7 +2738,7 @@
                           (let [src (read-text src-path)]
                             (check-source! src)
                             (binding [*enforce-ethos* true] (build src code))))]
-               (spit out-path page :encoding "UTF-8"))
+               (spit out-path page :encoding "UTF-8")))
              (catch clojure.lang.ExceptionInfo e
                (binding [*out* *err*] (println (str "book-build: " (ex-message e))))
                (book-check/notify-refusal! "book-build" src-path (ex-message e))

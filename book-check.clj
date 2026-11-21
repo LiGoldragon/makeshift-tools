@@ -9,6 +9,8 @@
             [clojure.string :as str]
             [babashka.fs :as fs]))
 
+(load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-bundle.clj")))
+
 ;; The models that can create a book. The subtitle under the title is `Created by <Model>.`
 ;; with one of these, and nothing else on that line.
 (def subtitle-models ["Fable" "Opus" "Sonnet" "Haiku" "Astra" "Sol" "Luna" "Terra"])
@@ -1793,12 +1795,15 @@
 (defn check-proposal-artifact
   "Check built PNGs against the authenticated source plan, with a projected DOM of
   position slots for the planned signed lines. The slots contain no PNG markup."
-  [images slot-html actual-html]
+  ([images slot-html actual-html]
+   (check-proposal-artifact
+    images slot-html actual-html png-selector
+    (fn [{:keys [bytes]}]
+      (str "data:image/png;base64," (.encodeToString (java.util.Base64/getEncoder) bytes)))))
+  ([images slot-html actual-html image-selector image-source]
   (let [actual (org.jsoup.Jsoup/parse actual-html)
-        rendered-images (.select actual png-selector)
-        expected-payload (fn [{:keys [alt-text bytes]}]
-                           [alt-text (str "data:image/png;base64,"
-                                          (.encodeToString (java.util.Base64/getEncoder) bytes))])]
+        rendered-images (.select actual image-selector)
+        expected-payload (fn [{:keys [alt-text] :as image}] [alt-text (image-source image)])]
     (cond
       (not= (count images) (count rendered-images))
       [{:reason "proposal-artifact-image-count-mismatch"
@@ -1820,21 +1825,26 @@
 
           (or (not-every? true? (map #(boolean (in-planned-margin? %1 %2)) images rendered-images))
               (not= (module-shapes expected slot-selector (zipmap rendered-slots slot-ids))
-                    (module-shapes actual png-selector (zipmap rendered-images slot-ids))))
+                    (module-shapes actual image-selector (zipmap rendered-images slot-ids))))
           [{:reason "proposal-artifact-image-placement-mismatch"}]
 
-          :else [])))))
+          :else []))))))
 
 (defn main [args]
   (let [[positional options] (split-with #(not (str/starts-with? % "--")) args)
         [source artifact] positional
-        directory? (and source (fs/directory? source))]
+        directory? (and source (fs/directory? source))
+        bundle? (some #{book-bundle/limit-option} options)]
     (cond
       (or (not source) (> (count positional) 2) (not (fs/absolute? source)))
       (do (binding [*out* *err*]
             (println (json/generate-string {:errors [{:reason "one-absolute-source-path-required"}]})))
           2)
-      (and (seq options)
+      (and bundle? (not (and directory? artifact (fs/absolute? artifact))))
+      (do (binding [*out* *err*]
+            (println (json/generate-string {:errors [{:reason "bundle-check-requires-absolute-proposal-directory-and-bundle"}]})))
+          2)
+      (and (not bundle?) (seq options)
            (or (not directory?)
                (not= 4 (count options))
                (not= #{"--prior-proposal" "--prior-sha256"} (set (take-nth 2 options)))
@@ -1855,8 +1865,10 @@
                          structural
                          (do (System/setProperty "book-check.nested" "true") ; book-build loads this file again, which must not run main
                              (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-build.clj")))
-                             ((resolve 'book-build/directory-page-faults) source artifact
-                              ((resolve 'book-proposal/prior-options) options))))]
+                             (if bundle?
+                               ((resolve 'book-build/directory-bundle-faults) source artifact options)
+                               ((resolve 'book-build/directory-page-faults) source artifact
+                                ((resolve 'book-proposal/prior-options) options)))))]
             (if (seq faults)
               (let [refusal (json/generate-string {:errors faults})]
                 (binding [*out* *err*] (println refusal))

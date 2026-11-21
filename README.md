@@ -488,3 +488,21 @@ configurations pointing at locked store inputs, leaving authored registries
 unchanged. The development shell uses a fresh temporary cache so compiled
 parsers from another grammar revision cannot affect the run. Its validator input is checked against `book-ethos.json` so a
 validator update requires updating the flake input and lock together.
+
+### Local native bundles
+
+For a proposal directory, the same builder and checker also take a native
+bundle directory and explicit destination limits:
+
+    book-build /abs/PROPOSAL /abs/NEW_BUNDLE --bundle-limits PAGE_BYTES,BINARY_BYTES,FILE_COUNT,TOTAL_BYTES
+    book-check /abs/PROPOSAL /abs/BUNDLE --bundle-limits PAGE_BYTES,BINARY_BYTES,FILE_COUNT,TOTAL_BYTES
+
+Use the same immutable proposal inputs (and optional prior pin pair) for
+both. The directory contains `index.html`, its local PNG files in source
+slot order, and a local `manifest.json` with byte counts and SHA-256 digests.
+The manifest lists the publish inputs: the page and its supporting files.
+The manifest itself is verification metadata and is not a publish input.
+The builder uses the packaged template and local font fallbacks. It writes
+each approved PNG byte for byte. The checker independently plans the image
+slots, then compares the exact page, assets, and manifest against the source.
+The stock HTML output remains available with the ordinary command.

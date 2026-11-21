@@ -251,5 +251,50 @@
         (is (str/includes? (:err result) "proposal-image-directory-required") (:err result)))
       (is (not (fs/exists? out))))))
 
+(deftest native-bundle-authenticates-the-page-and-original-files
+  (fs/with-temp-dir [directory {}]
+    (let [source (fs/path directory "source")
+          output (fs/path directory "bundle")
+          options ["--bundle-limits" "16000000,15000000,255,64000000"]
+          page (fs/path output "index.html")
+          image (fs/path output "image-0.png")
+          original (fs/path source "marks.png")
+          check #(apply cli "book-check" source output %)
+          build #(apply cli "book-build" source %1 %2)
+          refuse (fn [reason result]
+                   (is (= 1 (:exit result)) (:err result))
+                   (is (str/includes? (:err result) reason) (:err result)))]
+      (write-proposal! source "Proposal" :new "Opening.\n\n![Marks](marks.png)\n\nEnding.\n")
+      (write-png! source "marks.png" first-png)
+      (let [result (build output options)] (is (zero? (:exit result)) (:err result)))
+      (when (fs/exists? page)
+        (let [html (slurp (str page))
+              result (check options)]
+          (is (zero? (:exit result)) (:err result))
+          (is (= (seq (fs/read-all-bytes original)) (seq (fs/read-all-bytes image))))
+          (is (str/includes? html "src=\"image-0.png\""))
+          (is (not (str/includes? html "data:image")))
+          (is (not (str/includes? html "fonts.googleapis.com")))
+          (spit (str page) (str/replace html "image-0.png" "../source/marks.png"))
+          (refuse "content-mismatch" (check options))
+          (spit (str page) html)
+          (write-png! output "image-0.png" second-png)
+          (refuse "content-mismatch" (check options))
+          (fs/delete image)
+          (refuse "membership-mismatch" (check options))
+          (fs/create-sym-link image original)
+          (refuse "not-a-regular-file" (check options))
+          (fs/delete image)
+          (write-png! output "image-0.png" first-png)
+          (spit (str (fs/path output "manifest.json")) "{}")
+          (refuse "content-mismatch" (check options))))
+      (doseq [[limits reason] [["1,15000000,255,64000000" "file-over-limit"]
+                              ["16000000,1,255,64000000" "file-over-limit"]
+                              ["16000000,15000000,1,64000000" "file-count-over-limit"]
+                              ["16000000,15000000,255,1" "total-over-limit"]]]
+        (let [path (fs/path directory "over-limit")]
+          (refuse reason (build path ["--bundle-limits" limits]))
+          (is (not (fs/exists? path))))))))
+
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))
