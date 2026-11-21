@@ -1742,9 +1742,12 @@
       (catch Exception e (say (ex-message e))))))
 
 (def ^:private png-selector "img[src^=data:image/png]")
+(def ^:private slot-selector "[data-proposal-image-slot]")
 
-(defn- module-artifact-shape [node]
+(defn- module-artifact-shape [slots node]
   (cond
+    (contains? slots node) [:image-slot (get slots node)]
+
     (instance? org.jsoup.nodes.TextNode node)
     (let [text (.getWholeText ^org.jsoup.nodes.TextNode node)]
       (when-not (str/blank? text) text))
@@ -1755,36 +1758,57 @@
       (when-not (and (= "div" (.tagName element)) (.hasClass element "figure"))
         [(.tagName element)
          (into {} (map #(vector (.getKey %) (.getValue %)) (.asList (.attributes element))))
-         (into [] (keep module-artifact-shape) (.childNodes element))]))))
+         (into [] (keep #(module-artifact-shape slots %)) (.childNodes element))]))))
+
+(defn- module-shapes [document selector slots]
+  (into [] (comp (filter #(seq (.select % selector)))
+                 (map #(module-artifact-shape slots %)))
+        (.select document "article.module")))
+
+(defn- in-planned-margin? [{:keys [module-name new-module?]} node]
+  (let [module (.closest node "article.module")
+        title (when module (.selectFirst module "header > h2.target"))
+        badge (when module (.selectFirst module "header > .module-state"))]
+    (and (.hasClass (.parent node) "add")
+         title (= module-name (.text title))
+         (if new-module?
+           (and (.hasClass module "diff") badge (= "New" (.text badge)))
+           (.closest node "section.proposal.in-place")))))
 
 (defn check-proposal-artifact
-  "Compare PNG payloads and the module DOM that places them with the source build."
-  [expected-html actual-html]
-  (let [expected (org.jsoup.Jsoup/parse expected-html)
-        actual (org.jsoup.Jsoup/parse actual-html)
-        images #(.select % png-selector)
-        expected-images (images expected)
-        actual-images (images actual)
-        payloads #(mapv (fn [element] [(.attr element "alt") (.attr element "src")]) %)
-        module-shapes #(into [] (comp (filter (fn [module] (seq (images module))))
-                                      (map module-artifact-shape))
-                             (.select % "article.module"))
-        in-addition? (fn [image]
-                       (and (.hasClass (.parent image) "add")
-                            (some #(and (= "article" (.tagName %)) (.hasClass % "module")) (.parents image))))]
+  "Check built PNGs against the authenticated source plan, with a projected DOM of
+  position slots for the planned signed lines. The slots contain no PNG markup."
+  [images slot-html actual-html]
+  (let [actual (org.jsoup.Jsoup/parse actual-html)
+        rendered-images (.select actual png-selector)
+        expected-payload (fn [{:keys [alt-text bytes]}]
+                           [alt-text (str "data:image/png;base64,"
+                                          (.encodeToString (java.util.Base64/getEncoder) bytes))])]
     (cond
-      (not= (count expected-images) (count actual-images))
+      (not= (count images) (count rendered-images))
       [{:reason "proposal-artifact-image-count-mismatch"
-        :expected (count expected-images) :actual (count actual-images)}]
+        :expected (count images) :actual (count rendered-images)}]
 
-      (not= (payloads expected-images) (payloads actual-images))
+      (not= (mapv expected-payload images)
+            (mapv #(vector (.attr % "alt") (.attr % "src")) rendered-images))
       [{:reason "proposal-artifact-image-content-or-order-mismatch"}]
 
-      (or (not-every? in-addition? actual-images)
-          (not= (module-shapes expected) (module-shapes actual)))
-      [{:reason "proposal-artifact-image-placement-mismatch"}]
+      :else
+      (let [expected (org.jsoup.Jsoup/parse slot-html)
+            rendered-slots (.select expected slot-selector)
+            slot-ids (mapv :slot images)]
+        (cond
+          (or (not= slot-ids (mapv #(.attr % "data-proposal-image-slot") rendered-slots))
+              (not-every? true? (map #(boolean (in-planned-margin? %1 %2)) images rendered-slots)))
+          [{:reason "proposal-artifact-source-position-unavailable"
+            :positions (mapv #(select-keys % [:module :body-line]) images)}]
 
-      :else [])))
+          (or (not-every? true? (map #(boolean (in-planned-margin? %1 %2)) images rendered-images))
+              (not= (module-shapes expected slot-selector (zipmap rendered-slots slot-ids))
+                    (module-shapes actual png-selector (zipmap rendered-images slot-ids))))
+          [{:reason "proposal-artifact-image-placement-mismatch"}]
+
+          :else [])))))
 
 (defn main [args]
   (let [[source artifact] args

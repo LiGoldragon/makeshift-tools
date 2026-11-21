@@ -106,6 +106,23 @@
               (is (= 1 (:exit refusal)) (:err refusal))
               (is (str/includes? (:err refusal) reason) (:err refusal)))))))))
 
+(deftest a-renderer-regression-cannot-erase-the-checkers-expectations
+  (fs/with-temp-dir [directory {}]
+    (write-proposal! directory "Proposal" :new "Opening.\n\n![Marks](marks.png)\n\nEnding.\n")
+    (write-png! directory "marks.png" first-png)
+    (let [{:keys [images slots]} (#'book-build/probe-directory directory directory)
+          good (#'book-build/build-directory directory directory "")
+          broken (binding [book-build/*proposal-image-html* (constantly "")]
+                   (#'book-build/build-directory directory directory ""))]
+      (is (= [{:slot "0" :body-line 3 :module "psyche-belief › vision/figures/0.md"}]
+             (mapv #(select-keys % [:slot :body-line :module]) images)))
+      (is (not (str/includes? slots "data:image/png")))
+      (is (not (str/includes? broken "<img")))
+      (is (= [{:reason "proposal-artifact-image-count-mismatch" :expected 1 :actual 0}]
+             (book-check/check-proposal-artifact images slots broken)))
+      (is (= "proposal-artifact-source-position-unavailable"
+             (-> (book-check/check-proposal-artifact images "" good) first :reason))))))
+
 (deftest changed-module-keeps-image-in-place
   (fs/with-temp-dir [directory {}]
     (write-proposal! directory "Proposal" :changed "Before.\n\n![New figure](figure.png)\n\nAfter.\n")
@@ -113,7 +130,9 @@
     (with-redefs [book-proposal/text-at (fn [_ repo rev path]
                                         (is (= [repository revision module-path] [repo rev path]))
                                         (str front-matter "Before.\n\nAfter.\n"))]
-      (let [html (#'book-build/build-directory directory directory "")]
+      (let [html (#'book-build/build-directory directory directory "")
+            {:keys [images slots]} (#'book-build/probe-directory directory directory)]
+        (is (empty? (book-check/check-proposal-artifact images slots html)))
         (is (re-find #"(?s)Before\.</p>\s*<section class=\"proposal in-place\">\s*<div class=\"diff\"><div class=\"add\"><img.*?</section>\s*<p>After\.</p>" html))))))
 
 (deftest unsupported-assets-and-placements-refuse-in-both-cli-commands

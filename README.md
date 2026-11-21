@@ -139,8 +139,9 @@ The packaged commands include `pngcheck`; direct Babashka calls require
 
 To check a rendered artifact against its proposal, run
 `book-check /abs/PROPOSAL_DIRECTORY /abs/BUILT.html`. The checker compares the
-embedded PNGs in document order and checks their placement in the containing
-module's addition panels against the source build. The one-path
+embedded PNGs in document order against the authenticated module copies and
+the original assets. It maps the signed source lines to position slots in
+the module's addition panels without rendering any expected PNG markup. The one-path
 `book-check /abs/PROPOSAL_DIRECTORY` checks the source alone.
 
 A proposal's heading renders as the module's name alone, `<type>:<topic>:<version>`

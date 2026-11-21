@@ -619,6 +619,10 @@
     (str "<img class=\"data-figure\" style=\"display:block;max-width:100%;height:auto\" alt=\""
          (esc-attr alt-text) "\" src=\"data:" content-type ";base64," encoded "\">")))
 
+(defn- proposal-png-html [{:keys [alt-text bytes]}]
+  (data-figure-html "image/png" alt-text bytes))
+
+(def ^:dynamic *proposal-image-html* proposal-png-html)
 (def ^:dynamic *proposal-images* nil)
 (def ^:dynamic *figures-dir* nil)
 
@@ -1393,9 +1397,8 @@
               [nsign ncontent] (get chunks (inc i))]
           (cond
             (= :proposal-png sign)
-            (let [{:keys [alt-text bytes]} content]
-              (.append panels (panel "+" [:data-image (data-figure-html "image/png" alt-text bytes)]))
-              (recur (inc i)))
+            (do (.append panels (panel "+" [:data-image (*proposal-image-html* content)]))
+                (recur (inc i)))
 
             (= :tablediff sign)
             (do (.append panels (str "<div class=\"ctx\">" (table-diff-html content) "</div>")) (recur (inc i)))
@@ -2187,8 +2190,8 @@
                                                        @module-location ": " line) {})))
                                 (if (= 1 (count remaining))
                                   (vswap! images dissoc key)
-                                  (vswap! images update key pop))
-                                (peek remaining)))
+                                  (vswap! images update key next))
+                                (first remaining)))
         ;; the modules a placeholder links to
         linked (into (set (keep (fn [b] (when (= :moved (first b)) (nth b 2))) bs))
                      (map second (re-seq inline-moved-mark-re src)))
@@ -2604,19 +2607,25 @@
                             {:kind :figure-unused :figures unused})))))
       page)))
 
+(defn- render-directory [directory {:keys [source images]} code]
+  (binding [*source-path* directory
+            *proposal-images* (not-empty (group-by (juxt :module :text) images))
+            *enforce-ethos* true
+            *changed-ethos-is-fragment* true]
+    (build source code)))
+
 (defn- build-directory [directory root code]
-  (let [{:keys [source images]} (book-proposal/directory-page directory root)]
-    (binding [*source-path* directory
-              *proposal-images* (not-empty images)
-              *enforce-ethos* true
-              *changed-ethos-is-fragment* true]
-      (build source code))))
+  (render-directory directory (book-proposal/directory-page directory root) code))
 
 (defn- probe-directory [directory root]
   (let [sink (atom (sorted-map))
+        plan (book-proposal/directory-page directory root)
         code (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")
-        html (binding [*figure-sink* sink] (build-directory directory root code))]
-    {:html html :figures @sink}))
+        slots (binding [*figure-sink* sink
+                        *proposal-image-html* (fn [{:keys [slot]}]
+                                                (str "<span data-proposal-image-slot=\"" slot "\"></span>"))]
+                (render-directory directory plan code))]
+    {:slots slots :images (:images plan) :figures @sink}))
 
 (defn directory-figures
   "The figures the page of a proposal directory wants, {number {:lines :mermaid?}} in the
@@ -2629,13 +2638,13 @@
   "Check the source build, with numbered figures taken as present, and optionally the built artifact."
   [directory artifact]
   (try
-    (let [{expected :html} (probe-directory directory book-proposal/repository-root)]
+    (let [{:keys [slots images]} (probe-directory directory book-proposal/repository-root)]
       (if artifact
         (let [actual (try
                        (when (fs/regular-file? artifact) (slurp artifact :encoding "UTF-8"))
                        (catch java.io.IOException _ nil))]
           (if (and actual (not (blank? actual)))
-            (book-check/check-proposal-artifact expected actual)
+            (book-check/check-proposal-artifact images slots actual)
             [{:reason "proposal-artifact-unreadable-or-empty" :artifact artifact}]))
         []))
     (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])))

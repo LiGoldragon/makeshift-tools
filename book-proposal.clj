@@ -694,21 +694,23 @@
         (let [[plain _] (plain-lines (map :text (subvec ops p)) tail?)]
           (into out plain))))))
 
-(defn- module-images [directory kind {:keys [entry ops fences old-description new-description old-front new-front]} moves]
+(defn- module-images [directory kind {:keys [entry new? ops fences old-description new-description old-front new-front]} moves]
   (when (str/ends-with? (:path entry) ".md")
     (let [location (location-text entry)
           refuse (fn [text] (refuse (str "proposal-image-placement-unsupported: " location ": " text)))]
       (doseq [line (concat old-front new-front [old-description new-description])
               :when (and line (book-check/image-reference? line))]
         (refuse line))
-      (for [[position {:keys [text sign]}] (map-indexed vector ops)
+      (for [[position {:keys [text sign c]}] (map-indexed vector ops)
             :when (book-check/image-reference? text)
             :let [figure (book-check/data-figure-line text)]]
         (do
           (when-not (and (= "Proposal" kind) (= :add sign) (empty? (fences position))
                          (not (contains? moves position)) figure)
             (refuse text))
-          [[location text] (assoc figure :bytes (book-check/read-proposal-png directory figure))])))))
+          (assoc figure :bytes (book-check/read-proposal-png directory figure)
+                 :module location :module-name (book-check/module-display-name (:repository entry) (:path entry))
+                 :new-module? new? :body-line (inc c) :text text))))))
 
 (defn directory-page
   "Project authenticated module copies to book source and the PNGs their added body lines name."
@@ -730,8 +732,8 @@
     {:source (str "Presentation.{ «" title "» " kind " }\n\n# " title "\n\nCreated by " creator ".\n\n"
                   (str/join "\n" (mapcat #(concat (module-view modules index % state next-number!) [""])
                                           (range (count modules)))))
-     :images (reduce (fn [out [key image]] (update out key (fnil conj []) image))
-                     {} (mapcat #(module-images directory kind %1 %2) modules index))}))
+     :images (into [] (map-indexed #(assoc %2 :slot (str %1)))
+                   (mapcat #(module-images directory kind %1 %2) modules index))}))
 
 (defn directory-source
   "The book source a proposal directory shows."
