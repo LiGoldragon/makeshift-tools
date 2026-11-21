@@ -1,4 +1,4 @@
-;; Structural check of a book source: `bb book-check.clj /abs/SOURCE.md`.
+;; Check a book source, or a proposal directory with an optional rendered HTML artifact.
 ;; Ported from book-check.mjs. check-book: source text -> vector of
 ;; {:line n :reason "..."} errors, sorted by line. This checks source
 ;; structure, not the merits of a proposed crystallization.
@@ -1741,41 +1741,93 @@
           :off))
       (catch Exception e (say (ex-message e))))))
 
-(defn main [args]
+(def ^:private png-selector "img[src^=data:image/png]")
+
+(defn- module-artifact-shape [node]
   (cond
-    (or (not= 1 (count args)) (not (fs/absolute? (first args))))
-    (do (binding [*out* *err*]
-          (println (json/generate-string {:errors [{:reason "one-absolute-source-path-required"}]})))
-        2)
-    ;; A proposal directory is checked by its manifest and copies, in book-proposal.
-    (fs/directory? (first args))
-    (do (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-proposal.clj")))
-        (let [structural ((resolve 'book-proposal/check-directory) (first args) @(resolve 'book-proposal/repository-root))
-              ;; the directory the checker passes is one the builder reads: all but the figures' presence
-              faults (if (seq structural)
-                       structural
-                       (do (System/setProperty "book-check.nested" "true") ; book-build loads this file again, which must not run main
-                           (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-build.clj")))
-                           ((resolve 'book-build/directory-page-faults) (first args))))]
-          (if (seq faults)
-            (let [refusal (json/generate-string {:errors faults})]
-              (binding [*out* *err*] (println refusal))
-              (notify-refusal! "book-check" (first args) refusal)
-              1)
-            (do (println (json/generate-string {:checked true :source (first args)})) 0))))
-    :else
-    (let [source (try (slurp (first args)) (catch Exception _ nil))]
-      (if (nil? source)
-        (do (binding [*out* *err*]
-              (println (json/generate-string {:errors [{:reason "source-unreadable"}]})))
-            2)
-        (let [errors (check-book source {:source-path (first args)})]
-          (if (seq errors)
-            (let [refusal (json/generate-string {:errors errors})]
-              (binding [*out* *err*] (println refusal))
-              (notify-refusal! "book-check" (first args) refusal)
-              1)
-            (do (println (json/generate-string {:checked true :source (first args)})) 0)))))))
+    (instance? org.jsoup.nodes.TextNode node)
+    (let [text (.getWholeText ^org.jsoup.nodes.TextNode node)]
+      (when-not (str/blank? text) text))
+
+    (instance? org.jsoup.nodes.Element node)
+    (let [element ^org.jsoup.nodes.Element node]
+      ;; The source check plans numbered drawings without reading their SVG files.
+      (when-not (and (= "div" (.tagName element)) (.hasClass element "figure"))
+        [(.tagName element)
+         (into {} (map #(vector (.getKey %) (.getValue %)) (.asList (.attributes element))))
+         (into [] (keep module-artifact-shape) (.childNodes element))]))))
+
+(defn check-proposal-artifact
+  "Compare PNG payloads and the module DOM that places them with the source build."
+  [expected-html actual-html]
+  (let [expected (org.jsoup.Jsoup/parse expected-html)
+        actual (org.jsoup.Jsoup/parse actual-html)
+        images #(.select % png-selector)
+        expected-images (images expected)
+        actual-images (images actual)
+        payloads #(mapv (fn [element] [(.attr element "alt") (.attr element "src")]) %)
+        module-shapes #(into [] (comp (filter (fn [module] (seq (images module))))
+                                      (map module-artifact-shape))
+                             (.select % "article.module"))
+        in-addition? (fn [image]
+                       (and (.hasClass (.parent image) "add")
+                            (some #(and (= "article" (.tagName %)) (.hasClass % "module")) (.parents image))))]
+    (cond
+      (not= (count expected-images) (count actual-images))
+      [{:reason "proposal-artifact-image-count-mismatch"
+        :expected (count expected-images) :actual (count actual-images)}]
+
+      (not= (payloads expected-images) (payloads actual-images))
+      [{:reason "proposal-artifact-image-content-or-order-mismatch"}]
+
+      (or (not-every? in-addition? actual-images)
+          (not= (module-shapes expected) (module-shapes actual)))
+      [{:reason "proposal-artifact-image-placement-mismatch"}]
+
+      :else [])))
+
+(defn main [args]
+  (let [[source artifact] args
+        directory? (and source (fs/directory? source))]
+    (cond
+      (or (not source) (> (count args) 2) (not (fs/absolute? source)))
+      (do (binding [*out* *err*]
+            (println (json/generate-string {:errors [{:reason "one-absolute-source-path-required"}]})))
+          2)
+      (and artifact (or (not directory?) (not (fs/absolute? artifact))))
+      (do (binding [*out* *err*]
+            (println (json/generate-string {:errors [{:reason "artifact-check-requires-absolute-proposal-directory-and-html"}]})))
+          2)
+      ;; A proposal directory is checked by its manifest and copies, in book-proposal.
+      directory?
+      (do (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-proposal.clj")))
+          (let [structural ((resolve 'book-proposal/check-directory) (first args) @(resolve 'book-proposal/repository-root))
+                ;; the directory the checker passes is one the builder reads: all but the figures' presence
+                faults (if (seq structural)
+                         structural
+                         (do (System/setProperty "book-check.nested" "true") ; book-build loads this file again, which must not run main
+                             (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-build.clj")))
+                             ((resolve 'book-build/directory-page-faults) source artifact)))]
+            (if (seq faults)
+              (let [refusal (json/generate-string {:errors faults})]
+                (binding [*out* *err*] (println refusal))
+                (notify-refusal! "book-check" (first args) refusal)
+                1)
+              (do (println (json/generate-string (cond-> {:checked true :source source}
+                                                 artifact (assoc :artifact artifact)))) 0))))
+      :else
+      (let [source (try (slurp (first args)) (catch Exception _ nil))]
+        (if (nil? source)
+          (do (binding [*out* *err*]
+                (println (json/generate-string {:errors [{:reason "source-unreadable"}]})))
+              2)
+          (let [errors (check-book source {:source-path (first args)})]
+            (if (seq errors)
+              (let [refusal (json/generate-string {:errors errors})]
+                (binding [*out* *err*] (println refusal))
+                (notify-refusal! "book-check" (first args) refusal)
+                1)
+              (do (println (json/generate-string {:checked true :source (first args)})) 0))))))))
 
 (when (and (= *file* (System/getProperty "babashka.file")) (nil? (System/getProperty "book-check.nested")))
   (let [exit-code (main *command-line-args*)]

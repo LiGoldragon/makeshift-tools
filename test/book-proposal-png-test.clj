@@ -67,6 +67,45 @@
           (is (apply < positions))
           (is (not (str/includes? html "](marks.png)"))))))))
 
+(deftest the-checker-refuses-artifact-false-passes
+  (fs/with-temp-dir [directory {}]
+    (write-proposal! directory "Proposal" :new
+                     "Opening.\n\n![Marks](marks.png)\n\nComparison.\n\n![Colours](colours.png)\n")
+    (write-png! directory "marks.png" first-png)
+    (write-png! directory "colours.png" second-png)
+    (let [out (fs/path directory "book.html")
+          built (cli "book-build" directory out)
+          _ (is (zero? (:exit built)) (:err built))
+          correct (cli "book-check" directory out)
+          _ (is (zero? (:exit correct)) (:err correct))
+          html (slurp (str out))
+          [marks colours] (re-seq #"<img [^>]*>" html)]
+      (doseq [[variant altered reason]
+              [["literal-links"
+                (-> html (str/replace marks "<p>![Marks](marks.png)</p>")
+                         (str/replace colours "<p>![Colours](colours.png)</p>"))
+                "proposal-artifact-image-count-mismatch"]
+               ["reversed"
+                (str/replace html #"<img [^>]*>" {marks colours colours marks})
+                "proposal-artifact-image-content-or-order-mismatch"]
+               ["wrong-bytes"
+                (str/replace html first-png second-png)
+                "proposal-artifact-image-content-or-order-mismatch"]
+               ["unmargined"
+                (str/replace html (str "<div class=\"add\">" marks) (str "<div class=\"ctx\">" marks))
+                "proposal-artifact-image-placement-mismatch"]
+               ["wrong-position"
+                (str/replace html (re-pattern (str "(<div class=\"add\"><p>Opening[.]</p></div>)(<div class=\"add\">"
+                                                   (java.util.regex.Pattern/quote marks) "</div>)")) "$2$1")
+                "proposal-artifact-image-placement-mismatch"]]]
+        (testing variant
+          (let [path (fs/path directory (str variant ".html"))]
+            (is (not= html altered))
+            (write-text! path altered)
+            (let [refusal (cli "book-check" directory path)]
+              (is (= 1 (:exit refusal)) (:err refusal))
+              (is (str/includes? (:err refusal) reason) (:err refusal)))))))))
+
 (deftest changed-module-keeps-image-in-place
   (fs/with-temp-dir [directory {}]
     (write-proposal! directory "Proposal" :changed "Before.\n\n![New figure](figure.png)\n\nAfter.\n")

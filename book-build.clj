@@ -2612,24 +2612,33 @@
               *changed-ethos-is-fragment* true]
       (build source code))))
 
+(defn- probe-directory [directory root]
+  (let [sink (atom (sorted-map))
+        code (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")
+        html (binding [*figure-sink* sink] (build-directory directory root code))]
+    {:html html :figures @sink}))
+
 (defn directory-figures
   "The figures the page of a proposal directory wants, {number {:lines :mermaid?}} in the
   builder's own numbering; throws what the builder refuses. Numbered SVGs
   are not read; PNGs named by the proposal are validated as in a build."
   ([directory] (directory-figures directory book-proposal/repository-root))
-  ([directory root]
-  (let [sink (atom (sorted-map))]
-    (binding [*figure-sink* sink]
-      (build-directory directory root
-                       (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")))
-    @sink)))
+  ([directory root] (:figures (probe-directory directory root))))
 
 (defn directory-page-faults
-  "What the builder refuses of a proposal directory, as [{:reason ...}], with the figures
-  taken as present; empty when the directory builds."
-  [directory]
-  (try (directory-figures directory) []
-       (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])))
+  "Check the source build, with numbered figures taken as present, and optionally the built artifact."
+  [directory artifact]
+  (try
+    (let [{expected :html} (probe-directory directory book-proposal/repository-root)]
+      (if artifact
+        (let [actual (try
+                       (when (fs/regular-file? artifact) (slurp artifact :encoding "UTF-8"))
+                       (catch java.io.IOException _ nil))]
+          (if (and actual (not (blank? actual)))
+            (book-check/check-proposal-artifact expected actual)
+            [{:reason "proposal-artifact-unreadable-or-empty" :artifact artifact}]))
+        []))
+    (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])))
 
 (defn read-text
   "Read a UTF-8 file with newlines normalised to \\n."

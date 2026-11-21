@@ -137,6 +137,12 @@ unchanged, removed, or landed line. Refusals go to the configured coordinator.
 The packaged commands include `pngcheck`; direct Babashka calls require
 `pngcheck` on PATH when a proposal names a PNG.
 
+To check a rendered artifact against its proposal, run
+`book-check /abs/PROPOSAL_DIRECTORY /abs/BUILT.html`. The checker compares the
+embedded PNGs in document order and checks their placement in the containing
+module's addition panels against the source build. The one-path
+`book-check /abs/PROPOSAL_DIRECTORY` checks the source alone.
+
 A proposal's heading renders as the module's name alone, `<type>:<topic>:<version>`
 (`vision/belief-modules/0.md` is `vision:belief-modules:0`), taken from the heading's
 `repository › path`; a path that is not a module's is shown as it is. The proposal
