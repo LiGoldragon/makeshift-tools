@@ -1382,7 +1382,7 @@
                                     (or (not per-line) (continues? lst content)))]
                     (cond
                       (and take-image (book-check/data-figure-line content))
-                      (conj chunks [:proposal-png (take-image sign content)])
+                      (conj chunks [:proposal-png [sign (take-image sign content)]])
                       (and lst (= (first lst) sign) (in-fence? lst)) (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
                       (blank? content) (conj chunks nil)
                       joins? (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
@@ -1397,8 +1397,9 @@
               [nsign ncontent] (get chunks (inc i))]
           (cond
             (= :proposal-png sign)
-            (do (.append panels (panel "+" [:data-image (*proposal-image-html* content)]))
-                (recur (inc i)))
+            (let [[image-sign image] content]
+              (.append panels (panel image-sign [:data-image (*proposal-image-html* image)]))
+              (recur (inc i)))
 
             (= :tablediff sign)
             (do (.append panels (str "<div class=\"ctx\">" (table-diff-html content) "</div>")) (recur (inc i)))
@@ -2183,9 +2184,9 @@
         module-location (volatile! nil)
         module-new (volatile! false)
         take-proposal-image (fn [sign line]
-                              (let [key [@module-location line]
+                              (let [key [@module-location ({"+" :add "-" :del} sign) line]
                                     remaining (get @images key)]
-                                (when-not (and (= "+" sign) (seq remaining))
+                                (when-not (seq remaining)
                                   (throw (ex-info (str "proposal-image-placement-unsupported: "
                                                        @module-location ": " line) {})))
                                 (if (= 1 (count remaining))
@@ -2583,7 +2584,7 @@
         (render-prose i (second b)))))
     (when (seq @images)
       (throw (ex-info (str "proposal-image-placement-unsupported: "
-                           (str/join ", " (map #(str/join ": " %) (keys @images)))) {})))
+                           (str/join ", " (map (fn [[module sign line]] (str module ": " (name sign) " " line)) (keys @images)))) {})))
     (close-rulings false)
     (close-record)
     (when @in-module (append! "</article>"))
@@ -2609,7 +2610,7 @@
 
 (defn- render-directory [directory {:keys [source images]} code]
   (binding [*source-path* directory
-            *proposal-images* (not-empty (group-by (juxt :module :text) images))
+            *proposal-images* (not-empty (group-by (juxt :module :sign :text) images))
             *enforce-ethos* true
             *changed-ethos-is-fragment* true]
     (build source code)))

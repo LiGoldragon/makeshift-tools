@@ -1282,7 +1282,7 @@
                        :else (err! number "context-module-differs"))))
                  (catch Throwable _ (err! number "context-module-unavailable"))))
              (swap! st update :shown into (range (inc i) end))))]
-     ;; PNG insertion is authorized only by the module diff of a proposal directory.
+     ;; Signed PNGs are authorized only by the module diff of a proposal directory.
      ;; Standalone unsigned images already go through the sibling SVG rule.
      (doseq [i (unfenced-indices lines 0 (count lines))
              :let [line (lines i)]
@@ -1765,11 +1765,11 @@
                  (map #(module-artifact-shape slots %)))
         (.select document "article.module")))
 
-(defn- in-planned-margin? [{:keys [module-name new-module?]} node]
+(defn- in-planned-margin? [{:keys [module-name new-module? sign]} node]
   (let [module (.closest node "article.module")
         title (when module (.selectFirst module "header > h2.target"))
         badge (when module (.selectFirst module "header > .module-state"))]
-    (and (.hasClass (.parent node) "add")
+    (and (.hasClass (.parent node) (name sign))
          title (= module-name (.text title))
          (if new-module?
            (and (.hasClass module "diff") badge (= "New" (.text badge)))
@@ -1801,7 +1801,7 @@
           (or (not= slot-ids (mapv #(.attr % "data-proposal-image-slot") rendered-slots))
               (not-every? true? (map #(boolean (in-planned-margin? %1 %2)) images rendered-slots)))
           [{:reason "proposal-artifact-source-position-unavailable"
-            :positions (mapv #(select-keys % [:module :body-line]) images)}]
+            :positions (mapv #(select-keys % [:module :sign :body-line]) images)}]
 
           (or (not-every? true? (map #(boolean (in-planned-margin? %1 %2)) images rendered-images))
               (not= (module-shapes expected slot-selector (zipmap rendered-slots slot-ids))

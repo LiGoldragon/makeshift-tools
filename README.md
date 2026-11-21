@@ -125,15 +125,19 @@ use the Mermaid figure counter. The checker requires a sibling filename and
 a readable SVG document. When calling `book-check/check-book` directly, pass
 `:source-path` in its options so it can find the SVG.
 
-In a proposal directory, add a standalone `![alt text](drawing.png)` line to
-the body of a Markdown module copy and place `drawing.png` at the proposal
-directory root, beside `manifest.datom`. The builder embeds the validated PNG
-bytes in source order under the same addition margin as the module text;
-no separate image request or numbered SVG is needed. The checker exercises
-the same rule. Both commands refuse an unavailable or invalid PNG, a target
-other than a root PNG filename, or an image reference in unsupported Markdown
-placement such as inline text, a fence, module metadata, a move, or an
-unchanged, removed, or landed line. Refusals go to the configured coordinator.
+A proposal directory can show standalone `![alt text](drawing.png)` lines in
+the body of a Markdown module. Put each PNG at the proposal root beside
+`manifest.datom`. An added line uses the copy and appears under the green
+addition margin. In a Changed module, a removed line comes from the Git
+revision in the manifest and appears under the red removal margin. For an
+image replacement with different bytes, name separate root files for the old
+and new sides. Each panel embeds the exact validated bytes, in the order of
+the signed lines. Neither image uses a numbered SVG or a separate image request.
+
+Both commands check the PNG format, filename and placement. Supported
+placements are signed body lines in a Proposal: additions to New and Changed
+modules, and removals from Changed modules. Refusals go to the configured
+coordinator.
 The packaged commands include `pngcheck`; direct Babashka calls require
 `pngcheck` on PATH when a proposal names a PNG.
 
@@ -141,7 +145,7 @@ To check a rendered artifact against its proposal, run
 `book-check /abs/PROPOSAL_DIRECTORY /abs/BUILT.html`. The checker compares the
 embedded PNGs in document order against the authenticated module copies and
 the original assets. It maps the signed source lines to position slots in
-the module's addition panels without rendering any expected PNG markup. The one-path
+the module's addition and removal panels without rendering any expected PNG markup. The one-path
 `book-check /abs/PROPOSAL_DIRECTORY` checks the source alone.
 
 A proposal's heading renders as the module's name alone, `<type>:<topic>:<version>`

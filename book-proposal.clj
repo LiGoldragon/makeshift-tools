@@ -701,19 +701,21 @@
       (doseq [line (concat old-front new-front [old-description new-description])
               :when (and line (book-check/image-reference? line))]
         (refuse line))
-      (for [[position {:keys [text sign c]}] (map-indexed vector ops)
+      (for [[position {:keys [text sign b c]}] (map-indexed vector ops)
             :when (book-check/image-reference? text)
             :let [figure (book-check/data-figure-line text)]]
         (do
-          (when-not (and (= "Proposal" kind) (= :add sign) (empty? (fences position))
+          (when-not (and (= "Proposal" kind)
+                         (or (= :add sign) (and (= :del sign) (= :changed (:state entry))))
+                         (empty? (fences position))
                          (not (contains? moves position)) figure)
             (refuse text))
           (assoc figure :bytes (book-check/read-proposal-png directory figure)
                  :module location :module-name (book-check/module-display-name (:repository entry) (:path entry))
-                 :new-module? new? :body-line (inc c) :text text))))))
+                 :new-module? new? :sign sign :body-line (inc (if (= :del sign) b c)) :text text))))))
 
 (defn directory-page
-  "Project authenticated module copies to book source and the PNGs their added body lines name."
+  "Project authenticated module copies to book source and the PNGs their signed body lines name."
   [directory root]
   (let [{:keys [title kind creator entries]} (read-directory-manifest directory)
         state (if (= kind "Review") "landed" "proposed")

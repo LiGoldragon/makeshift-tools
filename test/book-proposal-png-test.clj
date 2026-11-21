@@ -135,6 +135,38 @@
         (is (empty? (book-check/check-proposal-artifact images slots html)))
         (is (re-find #"(?s)Before\.</p>\s*<section class=\"proposal in-place\">\s*<div class=\"diff\"><div class=\"add\"><img.*?</section>\s*<p>After\.</p>" html))))))
 
+(deftest image-replacement-keeps-both-git-and-copy-lines-in-their-margins
+  (fs/with-temp-dir [directory {}]
+    (write-proposal! directory "Proposal" :changed
+                     "Before.\n\n![New figure](new.png)\n\nAfter.\n")
+    (write-png! directory "old.png" first-png)
+    (write-png! directory "new.png" second-png)
+    (with-redefs [book-proposal/text-at (fn [_ repo rev path]
+                                        (is (= [repository revision module-path] [repo rev path]))
+                                        (str front-matter "Before.\n\n![Old figure](old.png)\n\nAfter.\n"))]
+      (let [html (#'book-build/build-directory directory directory "")
+            {:keys [images slots]} (#'book-build/probe-directory directory directory)
+            check (fn [artifact] (mapv :reason (book-check/check-proposal-artifact images slots artifact)))
+            [old-image new-image] (re-seq #"<img [^>]*>" html)]
+        (is (= [[:del 3 "old.png"] [:add 3 "new.png"]]
+               (mapv (juxt :sign :body-line :filename) images)))
+        (is (re-find #"(?s)Before[.]</p>\s*<section class=\"proposal in-place\">\s*<div class=\"diff\"><div class=\"del\"><img [^>]+></div><div class=\"add\"><img [^>]+></div></div>\s*</section>\s*<p>After[.]</p>" html))
+        (is (str/includes? old-image (str "data:image/png;base64," first-png)))
+        (is (str/includes? new-image (str "data:image/png;base64," second-png)))
+        (is (empty? (check html)))
+        (is (= ["proposal-artifact-image-count-mismatch"] (check (str/replace html old-image ""))))
+        (is (= ["proposal-artifact-image-content-or-order-mismatch"]
+               (check (str/replace html first-png second-png))))
+        (is (= ["proposal-artifact-image-placement-mismatch"]
+               (check (str/replace html (str "<div class=\"del\">" old-image)
+                                   (str "<div class=\"add\">" old-image)))))
+        (is (= ["proposal-artifact-image-placement-mismatch"]
+               (check (str/replace html (str "<div class=\"add\">" new-image)
+                                   (str "<div class=\"del\">" new-image))))))
+      (fs/delete (fs/path directory "old.png"))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"proposal-image-file-unavailable: old.png"
+                            (#'book-build/build-directory directory directory ""))))))
+
 (deftest unsupported-assets-and-placements-refuse-in-both-cli-commands
   (doseq [[kind body reason put-file]
           [["Proposal" "![Picture](missing.png)" "proposal-image-file-unavailable" nil]
