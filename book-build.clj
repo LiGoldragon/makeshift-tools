@@ -614,12 +614,12 @@
 
 (def ^:dynamic *source-path* nil)
 
-(defn- data-figure-html [{:keys [alt-text] :as figure}]
-  (let [bytes (book-check/read-data-figure *source-path* figure)
-        encoded (.encodeToString (java.util.Base64/getEncoder) bytes)]
+(defn- data-figure-html [content-type alt-text bytes]
+  (let [encoded (.encodeToString (java.util.Base64/getEncoder) bytes)]
     (str "<img class=\"data-figure\" style=\"display:block;max-width:100%;height:auto\" alt=\""
-         (esc-attr alt-text) "\" src=\"data:image/svg+xml;base64," encoded "\">")))
+         (esc-attr alt-text) "\" src=\"data:" content-type ";base64," encoded "\">")))
 
+(def ^:dynamic *proposal-images* nil)
 (def ^:dynamic *figures-dir* nil)
 
 (def ^:dynamic *shared-figure-counter* nil)
@@ -1172,6 +1172,7 @@
             (code-html (first body) (second body)))
     :table (table-html body)
     :fig body
+    :data-image body
     (str "<p>" (inline body) "</p>")))
 
 (declare table-diff-html)
@@ -1363,7 +1364,8 @@
   after it, the whole removed text marked against the whole added text.
   A code fence inside whose lines carry different signs stays code."
   ([lines] (text-panels lines false))
-  ([lines per-line]
+  ([lines per-line] (text-panels lines per-line nil))
+  ([lines per-line take-image]
   (let [chunks (reduce
                 (fn [chunks raw]
                   (if (vector? raw)
@@ -1375,6 +1377,8 @@
                         joins? (and lst (= (first lst) sign)
                                     (or (not per-line) (continues? lst content)))]
                     (cond
+                      (and take-image (book-check/data-figure-line content))
+                      (conj chunks [:proposal-png (take-image sign content)])
                       (and lst (= (first lst) sign) (in-fence? lst)) (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
                       (blank? content) (conj chunks nil)
                       joins? (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
@@ -1388,6 +1392,11 @@
         (let [[sign content] (chunks i)
               [nsign ncontent] (get chunks (inc i))]
           (cond
+            (= :proposal-png sign)
+            (let [{:keys [alt-text bytes]} content]
+              (.append panels (panel "+" [:data-image (data-figure-html "image/png" alt-text bytes)]))
+              (recur (inc i)))
+
             (= :tablediff sign)
             (do (.append panels (str "<div class=\"ctx\">" (table-diff-html content) "</div>")) (recur (inc i)))
 
@@ -2121,7 +2130,8 @@
   nil)
 
 (defn build [src code]
-  (let [nfig (or *shared-figure-counter* (volatile! 0))
+  (let [images (volatile! *proposal-images*)
+        nfig (or *shared-figure-counter* (volatile! 0))
         heading-where (volatile! nil)
         ;; the number of the proposal last opened, which a ruling card carries as its value
         proposal-number (volatile! nil)
@@ -2169,6 +2179,16 @@
         ;; the view's module, `repo › path`, and whether the view creates it
         module-location (volatile! nil)
         module-new (volatile! false)
+        take-proposal-image (fn [sign line]
+                              (let [key [@module-location line]
+                                    remaining (get @images key)]
+                                (when-not (and (= "+" sign) (seq remaining))
+                                  (throw (ex-info (str "proposal-image-placement-unsupported: "
+                                                       @module-location ": " line) {})))
+                                (if (= 1 (count remaining))
+                                  (vswap! images dissoc key)
+                                  (vswap! images update key pop))
+                                (peek remaining)))
         ;; the modules a placeholder links to
         linked (into (set (keep (fn [b] (when (= :moved (first b)) (nth b 2))) bs))
                      (map second (re-seq inline-moved-mark-re src)))
@@ -2442,7 +2462,9 @@
         (= :data-figure (first b))
         (do (vreset! module-first false)
             (vreset! after-title false)
-            (emit (data-figure-html (second b))))
+            (let [figure (second b)]
+              (emit (data-figure-html "image/svg+xml" (:alt-text figure)
+                                      (book-check/read-data-figure *source-path* figure)))))
 
         (= :fence (first b))
         (let [[_ raw-lang lines per-line] b
@@ -2543,7 +2565,9 @@
 
             (= lang "text")
             (emit-panels (binding [*figures* (module-figures show-mermaid)]
-                           (text-panels lines (= :per-line per-line))))
+                           (text-panels lines (= :per-line per-line)
+                                        (when (and *proposal-images* @module-md (in-change?) (= :per-line per-line))
+                                          take-proposal-image))))
 
             ;; Code written as a change: wholly added or removed takes one margin;
             ;; mixed, each side is highlighted whole and the lines interleave.
@@ -2554,6 +2578,9 @@
               (emit (or (signed-code-html shown lines) (code-html shown lines)))))))
         :else
         (render-prose i (second b)))))
+    (when (seq @images)
+      (throw (ex-info (str "proposal-image-placement-unsupported: "
+                           (str/join ", " (map #(str/join ": " %) (keys @images)))) {})))
     (close-rulings false)
     (close-record)
     (when @in-module (append! "</article>"))
@@ -2577,18 +2604,24 @@
                             {:kind :figure-unused :figures unused})))))
       page)))
 
+(defn- build-directory [directory root code]
+  (let [{:keys [source images]} (book-proposal/directory-page directory root)]
+    (binding [*source-path* directory
+              *proposal-images* (not-empty images)
+              *enforce-ethos* true
+              *changed-ethos-is-fragment* true]
+      (build source code))))
+
 (defn directory-figures
   "The figures the page of a proposal directory wants, {number {:lines :mermaid?}} in the
-  builder's own numbering; throws what the builder refuses. Nothing is read of any figure."
+  builder's own numbering; throws what the builder refuses. Numbered SVGs
+  are not read; PNGs named by the proposal are validated as in a build."
   ([directory] (directory-figures directory book-proposal/repository-root))
   ([directory root]
   (let [sink (atom (sorted-map))]
-    (binding [*source-path* directory
-              *figure-sink* sink
-              *enforce-ethos* true
-              *changed-ethos-is-fragment* true]
-      (build (book-proposal/directory-source directory root)
-             (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")))
+    (binding [*figure-sink* sink]
+      (build-directory directory root
+                       (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")))
     @sink)))
 
 (defn directory-page-faults
@@ -2635,14 +2668,14 @@
                 *figures-dir* (when (>= fi 0) (get args (inc fi)))
                 *ethos-zero* (if (>= ei 0) (get args (inc ei)) configured-ethos-zero)
                 *ethos-zero-real* (if (>= ri 0) (get args (inc ri)) configured-ethos-zero)]
-        (try (let [directory? (fs/directory? src-path)
-                   src (if directory?
-                         (do (check-directory! src-path)
-                             (book-proposal/directory-source src-path book-proposal/repository-root))
-                         (let [src (read-text src-path)] (check-source! src) src))]
-               (binding [*enforce-ethos* true
-                         *changed-ethos-is-fragment* directory?]
-                 (spit out-path (build src (read-text code-path)) :encoding "UTF-8")))
+        (try (let [code (read-text code-path)
+                   page (if (fs/directory? src-path)
+                          (do (check-directory! src-path)
+                              (build-directory src-path book-proposal/repository-root code))
+                          (let [src (read-text src-path)]
+                            (check-source! src)
+                            (binding [*enforce-ethos* true] (build src code))))]
+               (spit out-path page :encoding "UTF-8"))
              (catch clojure.lang.ExceptionInfo e
                (binding [*out* *err*] (println (str "book-build: " (ex-message e))))
                (book-check/notify-refusal! "book-build" src-path (ex-message e))

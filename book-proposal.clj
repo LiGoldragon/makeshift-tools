@@ -694,9 +694,24 @@
         (let [[plain _] (plain-lines (map :text (subvec ops p)) tail?)]
           (into out plain))))))
 
-(defn directory-source
-  "The book source a proposal directory shows: its title and kind, then each module of the
-  manifest, in its order, as a whole module view."
+(defn- module-images [directory kind {:keys [entry ops fences old-description new-description old-front new-front]} moves]
+  (when (str/ends-with? (:path entry) ".md")
+    (let [location (location-text entry)
+          refuse (fn [text] (refuse (str "proposal-image-placement-unsupported: " location ": " text)))]
+      (doseq [line (concat old-front new-front [old-description new-description])
+              :when (and line (book-check/image-reference? line))]
+        (refuse line))
+      (for [[position {:keys [text sign]}] (map-indexed vector ops)
+            :when (book-check/image-reference? text)
+            :let [figure (book-check/data-figure-line text)]]
+        (do
+          (when-not (and (= "Proposal" kind) (= :add sign) (empty? (fences position))
+                         (not (contains? moves position)) figure)
+            (refuse text))
+          [[location text] (assoc figure :bytes (book-check/read-proposal-png directory figure))])))))
+
+(defn directory-page
+  "Project authenticated module copies to book source and the PNGs their added body lines name."
   [directory root]
   (let [{:keys [title kind creator entries]} (read-directory-manifest directory)
         state (if (= kind "Review") "landed" "proposed")
@@ -712,9 +727,16 @@
                       entries)
         moves (numbered-moves modules next-number!)
         index (move-index modules moves)]
-    (str "Presentation.{ «" title "» " kind " }\n\n# " title "\n\nCreated by " creator ".\n\n"
-         (str/join "\n" (mapcat #(concat (module-view modules index % state next-number!) [""])
-                                (range (count modules)))))))
+    {:source (str "Presentation.{ «" title "» " kind " }\n\n# " title "\n\nCreated by " creator ".\n\n"
+                  (str/join "\n" (mapcat #(concat (module-view modules index % state next-number!) [""])
+                                          (range (count modules)))))
+     :images (reduce (fn [out [key image]] (update out key (fnil conj []) image))
+                     {} (mapcat #(module-images directory kind %1 %2) modules index))}))
+
+(defn directory-source
+  "The book source a proposal directory shows."
+  [directory root]
+  (:source (directory-page directory root)))
 
 (defn check-directory
   "The faults of a proposal directory, as [{:reason ...}], empty when the builder can read it."

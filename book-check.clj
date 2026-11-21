@@ -898,6 +898,34 @@
   (when-let [[_ alt-text filename] (re-matches #"!\[([^\]]*)\]\((.*)\)\s*" line)]
     {:alt-text alt-text :filename filename}))
 
+(defn image-reference? [line]
+  (boolean (re-find #"!\[[^\]]*\]" line)))
+
+(defn- sibling-bytes [directory filename]
+  (let [file (fs/path directory filename)]
+    (try
+      (when (and (fs/regular-file? file)
+                 (= (fs/real-path directory) (fs/parent (fs/real-path file))))
+        (fs/read-all-bytes file))
+      (catch java.io.IOException _ nil))))
+
+(defn read-proposal-png
+  "Read and validate the exact PNG bytes to embed from a proposal directory."
+  [directory {:keys [filename]}]
+  (let [refuse (fn [reason] (throw (ex-info (str reason ": " filename) {:reason reason})))
+        _ (when-not (re-matches #"(?i)[^/\\:\s\p{Cntrl}()]+\.png" filename)
+            (refuse "proposal-image-root-png-required"))
+        bytes (or (sibling-bytes directory filename)
+                  (refuse "proposal-image-file-unavailable"))]
+    (when-not (= [137 80 78 71 13 10 26 10] (mapv #(bit-and 255 %) (take 8 bytes)))
+      (refuse "proposal-image-invalid-png"))
+    (let [result (try @(process/process ["pngcheck" "-q"]
+                                        {:in bytes :out :string :err :string})
+                      (catch java.io.IOException _
+                        (refuse "proposal-image-validator-unavailable")))]
+      (when-not (zero? (:exit result)) (refuse "proposal-image-invalid-png")))
+    bytes))
+
 (defn- svg-document? [bytes]
   (try
     (with-open [input (java.io.ByteArrayInputStream. bytes)]
@@ -919,12 +947,7 @@
             (refuse "data-figure-sibling-svg-required"))
         _ (when-not source-path (refuse "data-figure-source-path-required"))
         directory (fs/parent (fs/absolutize source-path))
-        file (fs/path directory filename)
-        bytes (try
-                (when (and (fs/regular-file? file)
-                           (= (fs/real-path directory) (fs/parent (fs/real-path file))))
-                  (fs/read-all-bytes file))
-                (catch java.io.IOException _ nil))]
+        bytes (sibling-bytes directory filename)]
     (when-not bytes (refuse "data-figure-file-unavailable"))
     (when-not (svg-document? bytes) (refuse "data-figure-invalid-svg"))
     bytes))
@@ -1259,6 +1282,13 @@
                        :else (err! number "context-module-differs"))))
                  (catch Throwable _ (err! number "context-module-unavailable"))))
              (swap! st update :shown into (range (inc i) end))))]
+     ;; PNG insertion is authorized only by the module diff of a proposal directory.
+     ;; Standalone unsigned images already go through the sibling SVG rule.
+     (doseq [i (unfenced-indices lines 0 (count lines))
+             :let [line (lines i)]
+             :when (and (not (data-figure-line line))
+                        (re-find #"(?i)!\[[^\]]*\]\([^)]*\.png\b" line))]
+       (err! (inc i) "proposal-image-directory-required"))
      (doseq [i (range (count lines))]
        (let [line (lines i)
              number (inc i)

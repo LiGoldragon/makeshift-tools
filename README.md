@@ -125,6 +125,18 @@ use the Mermaid figure counter. The checker requires a sibling filename and
 a readable SVG document. When calling `book-check/check-book` directly, pass
 `:source-path` in its options so it can find the SVG.
 
+In a proposal directory, add a standalone `![alt text](drawing.png)` line to
+the body of a Markdown module copy and place `drawing.png` at the proposal
+directory root, beside `manifest.datom`. The builder embeds the validated PNG
+bytes in source order under the same addition margin as the module text;
+no separate image request or numbered SVG is needed. The checker exercises
+the same rule. Both commands refuse an unavailable or invalid PNG, a target
+other than a root PNG filename, or an image reference in unsupported Markdown
+placement such as inline text, a fence, module metadata, a move, or an
+unchanged, removed, or landed line. Refusals go to the configured coordinator.
+The packaged commands include `pngcheck`; direct Babashka calls require
+`pngcheck` on PATH when a proposal names a PNG.
+
 A proposal's heading renders as the module's name alone, `<type>:<topic>:<version>`
 (`vision/belief-modules/0.md` is `vision:belief-modules:0`), taken from the heading's
 `repository › path`; a path that is not a module's is shown as it is. The proposal

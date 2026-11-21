@@ -1,0 +1,114 @@
+(ns book-proposal-png-test
+  (:require [babashka.fs :as fs]
+            [babashka.process :as process]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is run-tests testing]]))
+
+(def tools (fs/parent (fs/parent (fs/absolutize *file*))))
+(load-file (str (fs/path tools "book-build.clj")))
+
+(def first-png "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQMgkDAAD4AJ3MaiF4AAAAAElFTkSuQmCC")
+(def second-png "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4MKEBAAR0AgGa7/GqAAAAAElFTkSuQmCC")
+(def module-path "vision/figures/0.md")
+(def repository "psyche-belief")
+(def revision (apply str (repeat 40 "1")))
+(def front-matter "---\ndescription: Figures as drawn.\ndependencies: []\n---\n\n")
+
+(defn- write-text! [path text]
+  (fs/create-dirs (fs/parent path))
+  (spit (str path) text))
+
+(defn- write-png! [directory name encoded]
+  (fs/write-bytes (fs/path directory name) (.decode (java.util.Base64/getDecoder) encoded)))
+
+(defn- write-proposal! [directory kind state body]
+  (write-text! (fs/path directory "manifest.datom")
+               (book-proposal/manifest-text
+                {:title "Drawn figures" :kind kind :creator "Sol"
+                 :entries [(cond-> {:state state :repository repository :path module-path}
+                             (= :changed state) (assoc :revision revision))]}))
+  (write-text! (fs/path directory repository module-path) (str front-matter body)))
+
+(defn- cli [name & args]
+  @(process/process (into ["bb" (str (fs/path tools (str name ".clj")))] (map str args))
+                    {:out :string :err :string
+                     :extra-env {"BOOK_NOTICE_CONFIGURATION"
+                                 (str (fs/path tools "test/refusal-notice-off.datom"))}}))
+
+(deftest two-images-in-the-new-module-margin
+  (fs/with-temp-dir [directory {}]
+    (write-proposal! directory "Proposal" :new
+                     (str "Opening.\n\n![Marks & \"shapes\"](marks.png)\n\n"
+                          "Comparison.\n\n![Colours](colours.png)\n\nEnding.\n"))
+    (write-png! directory "marks.png" first-png)
+    (write-png! directory "colours.png" second-png)
+    (let [out (fs/path directory "book.html")
+          checker (cli "book-check" directory)
+          builder (cli "book-build" directory out)]
+      (is (zero? (:exit checker)) (:err checker))
+      (is (zero? (:exit builder)) (:err builder))
+      (when (fs/exists? out)
+        (let [html (slurp (str out))
+              article (re-find #"(?s)<article class=\"module diff\">.*?</article>" html)
+              sequence ["<span class=\"module-state\">New</span>"
+                        "<div class=\"add\"><p>Figures as drawn.</p>"
+                        "<div class=\"add\"><p>Opening.</p>"
+                        "<div class=\"add\"><img"
+                        "alt=\"Marks &amp; &quot;shapes&quot;\""
+                        (str "data:image/png;base64," first-png)
+                        "<div class=\"add\"><p>Comparison.</p>"
+                        "<div class=\"add\"><img"
+                        "alt=\"Colours\""
+                        (str "data:image/png;base64," second-png)
+                        "<div class=\"add\"><p>Ending.</p>"]
+              positions (rest (reductions #(or (str/index-of (or article "") %2 (inc %1)) -1) -1 sequence))]
+          (is (= 2 (count (re-seq #"<img " html))))
+          (is (every? #(<= 0 %) positions))
+          (is (apply < positions))
+          (is (not (str/includes? html "](marks.png)"))))))))
+
+(deftest changed-module-keeps-image-in-place
+  (fs/with-temp-dir [directory {}]
+    (write-proposal! directory "Proposal" :changed "Before.\n\n![New figure](figure.png)\n\nAfter.\n")
+    (write-png! directory "figure.png" first-png)
+    (with-redefs [book-proposal/text-at (fn [_ repo rev path]
+                                        (is (= [repository revision module-path] [repo rev path]))
+                                        (str front-matter "Before.\n\nAfter.\n"))]
+      (let [html (#'book-build/build-directory directory directory "")]
+        (is (re-find #"(?s)Before\.</p>\s*<section class=\"proposal in-place\">\s*<div class=\"diff\"><div class=\"add\"><img.*?</section>\s*<p>After\.</p>" html))))))
+
+(deftest unsupported-assets-and-placements-refuse-in-both-cli-commands
+  (doseq [[kind body reason put-file]
+          [["Proposal" "![Picture](missing.png)" "proposal-image-file-unavailable" nil]
+           ["Proposal" "![Picture](bad.png)" "proposal-image-invalid-png" "iVBORw0KGgo="]
+           ["Proposal" "![Picture](picture.jpg)" "proposal-image-root-png-required" nil]
+           ["Proposal" "![Picture](sub/figure.png)" "proposal-image-root-png-required" nil]
+           ["Proposal" "![Picture](https://example.org/figure.png)" "proposal-image-root-png-required" nil]
+           ["Proposal" "In a paragraph ![Picture](figure.png)." "proposal-image-placement-unsupported" nil]
+           ["Proposal" "```text\n![Picture](figure.png)\n```" "proposal-image-placement-unsupported" nil]
+           ["Review" "![Picture](figure.png)" "proposal-image-placement-unsupported" nil]]]
+    (testing body
+      (fs/with-temp-dir [directory {}]
+        (write-proposal! directory kind :new (str body "\n"))
+        (when put-file (write-png! directory "bad.png" put-file))
+        (let [out (fs/path directory "book.html")
+              results [(cli "book-check" directory) (cli "book-build" directory out)]]
+          (doseq [result results]
+            (is (= 1 (:exit result)) (:err result))
+            (is (str/includes? (:err result) reason) (:err result)))
+          (is (not (fs/exists? out))))))))
+
+(deftest projected-image-line-alone-is-not-a-publication-source
+  (fs/with-temp-dir [directory {}]
+    (let [file (fs/path directory "book.md")
+          out (fs/path directory "book.html")]
+      (write-text! file (str "# Drawn figures\n\n## psyche-belief › " module-path ", a new file\n\n"
+                             "::: description\n+ Figures as drawn.\n:::\n\n+ ![Picture](figure.png)\n"))
+      (write-png! directory "figure.png" first-png)
+      (doseq [result [(cli "book-check" file) (cli "book-build" file out)]]
+        (is (= 1 (:exit result)) (:err result))
+        (is (str/includes? (:err result) "proposal-image-directory-required") (:err result)))
+      (is (not (fs/exists? out))))))
+
+(let [{:keys [fail error]} (run-tests)]
+  (System/exit (if (zero? (+ fail error)) 0 1)))
