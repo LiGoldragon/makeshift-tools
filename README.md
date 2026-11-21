@@ -148,8 +148,8 @@ the original assets. It maps the signed source lines to position slots in
 the module's addition and removal panels without rendering any expected PNG markup. The one-path
 `book-check /abs/PROPOSAL_DIRECTORY` checks the source alone.
 
-A New module view is headed by its full `repository › path`, followed by its
-New badge. Other proposal headings render as the module's name alone,
+A whole-module view is headed by its full `repository › path`. A New view
+also carries its New badge. Standalone proposal headings render as the module's name alone,
 `<type>:<topic>:<version>`
 (`vision/belief-modules/0.md` is `vision:belief-modules:0`), taken from the heading's
 `repository › path`; a path that is not a module's is shown as it is. The proposal

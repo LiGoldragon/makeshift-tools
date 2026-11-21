@@ -2303,14 +2303,14 @@
                 (vreset! in-article true)))
 
             (book-check/module-view-heading first-line)
-            (let [{:keys [repository path new?] :as view} (book-check/module-view-heading first-line)
-                  location (str repository " › " path)]
+            (let [{:keys [path new?] :as view} (book-check/module-view-heading first-line)
+                  location (book-check/module-location-text view)]
               (close-rulings false)
               (close-record)
               (vreset! glue false)
               (when @in-article (append! "</article>") (vreset! in-article false))
               (when @in-module (append! "</article>"))
-              (append! (module-header (book-check/module-view-display-name view) new?
+              (append! (module-header location new?
                                       (when (linked location) (module-anchor location))))
               (vreset! module-md (str/ends-with? path ".md"))
               (vreset! module-file path)

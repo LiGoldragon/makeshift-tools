@@ -175,7 +175,7 @@
         _ (book-proposal/replace! file "- a bullet\n" "- a bullet\n- an added bullet\n")
         _ (book-proposal/replace! file "description: The first module." "description: The first module, changed.")
         html (built directory root)]
-    (is (str/includes? html "<h2 class=\"target\"><code style=\"font-size:.95rem\">vision:first:0</code></h2>") "under its name")
+    (is (str/includes? html "<h2 class=\"target\"><code style=\"font-size:.95rem\">psyche-belief › vision/first/0.md</code></h2>") "under its name")
     (is (str/includes? html "<title>A page</title>"))
     (is (str/includes? html "<p>The rule is <del>old</del><ins>new</ins> and it stands in this module.</p>") "the replaced line, read once")
     (is (str/includes? html "<div class=\"add\"><ul><li>an added bullet</li></ul></div>") "an added line")

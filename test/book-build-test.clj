@@ -1541,7 +1541,7 @@
                                     "#### Proposal 1: Added · psyche-belief › vision/rule/0.md\n\n+ Added line.\n") "")]
     (is (str/includes? html "<section class=\"proposal in-place\">")
         "a proposal in place stands under its module's own heading")
-    (is (= 1 (count (re-seq #"vision:rule:0" html))) "the module view's own heading, and no other")))
+    (is (= 1 (count (re-seq #"psyche-belief › vision/rule/0[.]md" html))) "the module view's own heading, and no other")))
 
 (deftest a-comment-is-optional-and-renders-as-a-plain-note
   (let [html (book-build/build "# T\n\n### Proposal 1: A · psyche-belief › vision/a/0.md\n\n+ Added.\n" "")]

@@ -152,6 +152,8 @@
             {:keys [images slots]} (#'book-build/probe-directory directory directory)
             check (fn [artifact] (mapv :reason (book-check/check-proposal-artifact images slots artifact)))
             [old-image new-image] (re-seq #"<img [^>]*>" html)]
+        (is (str/includes? html (str "<h2 class=\"target\"><code style=\"font-size:.95rem\">"
+                                    repository " › " module-path "</code></h2></header>")))
         (is (= [[:del 3 "old.png"] [:add 3 "new.png"]]
                (mapv (juxt :sign :body-line :filename) images)))
         (is (re-find #"(?s)Before[.]</p>\s*<section class=\"proposal in-place\">\s*<div class=\"diff\"><div class=\"del\"><img [^>]+></div><div class=\"add\"><img [^>]+></div></div>\s*</section>\s*<p>After[.]</p>" html))
