@@ -95,6 +95,13 @@
   (let [name (module-name path)]
     (if (= name path) (str repository " › " path) name)))
 
+(defn module-view-display-name
+  "The visible title of a module view. A New view shows its full location."
+  [{:keys [repository path new?]}]
+  (if new?
+    (str repository " › " path)
+    (module-display-name repository path)))
+
 (defn module-path
   "The path in a belief repository of the module a name gives, or nil when the
   text is not a module's name."
@@ -1765,12 +1772,12 @@
                  (map #(module-artifact-shape slots %)))
         (.select document "article.module")))
 
-(defn- in-planned-margin? [{:keys [module-name new-module? sign]} node]
+(defn- in-planned-margin? [{:keys [module-heading new-module? sign]} node]
   (let [module (.closest node "article.module")
         title (when module (.selectFirst module "header > h2.target"))
         badge (when module (.selectFirst module "header > .module-state"))]
     (and (.hasClass (.parent node) (name sign))
-         title (= module-name (.text title))
+         title (= module-heading (.text title))
          (if new-module?
            (and (.hasClass module "diff") badge (= "New" (.text badge)))
            (.closest node "section.proposal.in-place")))))

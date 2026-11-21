@@ -50,7 +50,8 @@
       (when (fs/exists? out)
         (let [html (slurp (str out))
               article (re-find #"(?s)<article class=\"module diff\">.*?</article>" html)
-              sequence ["<span class=\"module-state\">New</span>"
+              sequence [(str "<h2 class=\"target\"><code style=\"font-size:.95rem\">" repository " › " module-path "</code></h2>")
+                        "<span class=\"module-state\">New</span>"
                         "<div class=\"add\"><p>Figures as drawn.</p>"
                         "<div class=\"add\"><p>Opening.</p>"
                         "<div class=\"add\"><img"
@@ -93,6 +94,9 @@
                 "proposal-artifact-image-content-or-order-mismatch"]
                ["unmargined"
                 (str/replace html (str "<div class=\"add\">" marks) (str "<div class=\"ctx\">" marks))
+                "proposal-artifact-image-placement-mismatch"]
+               ["compact-module-heading"
+                (str/replace html (str repository " › " module-path) "vision:figures:0")
                 "proposal-artifact-image-placement-mismatch"]
                ["wrong-position"
                 (str/replace html (re-pattern (str "(<div class=\"add\"><p>Opening[.]</p></div>)(<div class=\"add\">"

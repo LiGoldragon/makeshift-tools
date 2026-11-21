@@ -711,7 +711,7 @@
                          (not (contains? moves position)) figure)
             (refuse text))
           (assoc figure :bytes (book-check/read-proposal-png directory figure)
-                 :module location :module-name (book-check/module-display-name (:repository entry) (:path entry))
+                 :module location :module-heading (book-check/module-view-display-name (assoc entry :new? new?))
                  :new-module? new? :sign sign :body-line (inc (if (= :del sign) b c)) :text text))))))
 
 (defn directory-page

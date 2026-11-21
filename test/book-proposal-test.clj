@@ -209,7 +209,7 @@
                       "---\ndescription: Fresh one.\ndependencies: [vision:first:0]\n---\n\n# Fresh\n\nNew text.\n\n```text\ncode\n```\n")
         _ (book-proposal/remove! directory "vision:second:0" {} root)
         html (built directory root)]
-    (is (str/includes? html "vision:fresh:0</code></h2><span class=\"module-state\">New</span>"))
+    (is (str/includes? html "psyche-belief › vision/fresh/0.md</code></h2><span class=\"module-state\">New</span>"))
     (is (str/includes? html "<div class=\"add\"><p>New text.</p></div>"))
     (is (str/includes? html "<div class=\"add\"><p>Fresh one.</p></div>") "its description, added")
     (is (str/includes? html "<code>vision:first:0</code>") "its dependencies")
