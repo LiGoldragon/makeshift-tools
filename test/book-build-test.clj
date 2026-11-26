@@ -624,7 +624,7 @@
   "An executable that refuses every file, naming itself in the refusal."
   [dir name]
   (let [f (str (fs/path dir name))]
-    (spit f (str "#!/bin/sh\necho \"Rejected.{ ${1#Check.} { 1 1 } " name " }\"\nexit 1\n"))
+    (spit f (str "#!/bin/sh\nfile=${1#????????}\nfile=${file%??}\nprintf 'Rejected.{ %s { 1 1 } %s }\\n' \"$file\" '" name "'\nexit 1\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     f))
 

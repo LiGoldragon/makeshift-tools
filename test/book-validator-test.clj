@@ -1,19 +1,64 @@
 (ns book-validator-test
- (:require [clojure.test :refer [deftest is run-tests]] [babashka.fs :as fs]))
+ (:require [clojure.test :refer [deftest is run-tests]]
+           [clojure.string :as str] [babashka.fs :as fs]))
 (def root (str (fs/parent (fs/parent (fs/absolutize *file*)))))
 (load-file (str root "/book-build.clj"))
-(deftest configured-publication-validator-accepts-all-five-roots
+(deftest configured-publication-validator-accepts-its-root-forms
  (is (= book-build/configured-ethos-zero book-build/*ethos-zero* book-build/*ethos-zero-real*))
  (doseq [text ["Library [] [ Name.String ] [] []"
                "Signal [] [ First.Integer Second.String ] [ FirstDone.Integer SecondDone.String ] []"
                "Operation [] [ Act.String ] [ Acted.Integer ] []"
-               "Memory [] [ Record.{ String Integer } ]"
-               "Emission [] [ Command.String ] [ Outcome.[ Done Refused.Integer ] ] []"]]
-  (is (nil? (book-build/ethos-zero-check book-build/configured-ethos-zero text)) text))
+               "Memory [] [ Record.{ String Integer } ] [] [] []"
+               "Emission [] [ Command.String ] [ Outcome.[ Done Refused.Integer ] ] []"
+               "Process [] [] []"]]
+  (is (nil? (book-build/ethos-zero-check book-build/configured-ethos-zero
+                                        (book-build/ethos-gate-text text))) text))
  (is (some? (book-build/ethos-zero-check book-build/configured-ethos-zero "Emission [] [ First.String Second.String ] [ Outcome.[ Done Refused ] ] []"))
      "recognizing a root does not bypass its outcome-pairing rules"))
 (def emission "Emission\n[]\n[ Command.String ]\n[ Outcome.[ Done Refused.Integer ] ]\n[]")
 (def invalid-emission "Emission\n[]\n[ First.String Second.String ]\n[ Outcome.[ Done Refused ] ]\n[]")
+
+(defn- vector-fence [type]
+  (str "# A vector type\n\n```ethos\nLibrary\n[]\n[ Entry.String Rows." type " ]\n[]\n[]\n```\n"))
+
+(deftest named-and-white-vector-types-pass-the-rendered-ethos-check
+ (binding [book-build/*enforce-ethos* true]
+  (doseq [type ["Vector<Entry>" "⟦ Entry ⟧"]]
+   (let [html (book-build/build (vector-fence type) "")]
+    (is (str/includes? html "language-ethos"))
+    (is (str/includes? html "ts-type"))
+    (is (str/includes? html "Entry"))))
+  (doseq [[type arity] [["⟦ ⟧" 0] ["⟦ Entry Entry ⟧" 2]]]
+   (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                         (re-pattern (str "ethos rejected:.*Arity\\.\\{ 1 " arity " \\}"))
+                         (book-build/build (vector-fence type) "")))))
+ (is (= "Library [] [ Row.⟦\n  Option<Integer>\n⟧ ] [ Listing.[ list![ Row ] ] ] []"
+        (book-build/ethos-gate-text "Row.⟦\n  Option<Integer>\n⟧\nListing.[ list![ Row ] ]"))))
+
+(deftest validator-checks-a-quoted-path-and-refuses-a-bogus-success
+ (fs/with-temp-dir [directory {}]
+  (let [special (fs/path directory "space [box] { 1 2 } «paired» right» back\\slash")
+        fake (fs/path directory "fake-check")]
+   (fs/create-dir special)
+   (with-redefs [fs/create-temp-dir (constantly special)]
+    (is (nil? (book-build/ethos-zero-check book-build/configured-ethos-zero
+                                          "Library [] [ Rows.⟦ Integer ⟧ ] [] []"))))
+   (fs/create-dir special)
+   (with-redefs [fs/create-temp-dir (constantly special)]
+    (let [reason (book-build/ethos-zero-check book-build/configured-ethos-zero
+                                             "Library [] [ Rows.⟦ ⟧ ] [] []")]
+     (is (str/starts-with? reason "Rejected."))
+     (is (str/includes? reason "Arity.{ 1 0 }"))
+     (is (not (str/includes? reason "space [box]")))))
+   (spit (str fake) "#!/bin/sh\nprintf 'Checked.[ /not/the/requested/file ]\\n'\n")
+   (fs/set-posix-file-permissions fake "rwxr-xr-x")
+   (binding [book-build/*enforce-ethos* true book-build/*ethos-zero* (str fake)
+             book-build/*ethos-zero-real* (str fake)]
+    (try
+     (book-build/build (vector-fence "⟦ Entry ⟧") "")
+     (is false "an unrelated Checked response is not validation")
+     (catch clojure.lang.ExceptionInfo e
+      (is (= :validator-unavailable (:kind (ex-data e))))))))))
 (defn forms [body]
  (let [fence (str "```ethos\n" body "\n```\n")
        signed #(clojure.string/join "\n" (map (fn [l] (str %1 " " l)) (clojure.string/split-lines %2)))]

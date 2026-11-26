@@ -1869,7 +1869,7 @@
                              {})))
            (str store "/bin/ethos-zero")))))))
 
-(def ^:private ethos-roots #{"Library" "Signal" "Operation" "Memory" "Emission"})
+(def ^:private ethos-roots #{"Library" "Signal" "Operation" "Memory" "Emission" "Process"})
 
 (defn- strip-ethos-comments
   "The text with `;` comments (to end of line, outside guillemets) dropped."
@@ -1889,7 +1889,7 @@
 
 (defn- split-ethos-declarations
   "The top-level forms of a comment-free text: runs of non-blank characters,
-  broken only at whitespace outside { } [ ] and guillemets."
+  broken only at whitespace outside { } [ ] ⟦ ⟧ and guillemets."
   [text]
   (loop [cs (seq text) depth 0 quoted false cur (StringBuilder.) forms []]
     (let [flush (fn [] (if (pos? (.length cur)) (conj forms (str cur)) forms))]
@@ -1905,7 +1905,7 @@
           (let [forms (flush)] (recur (rest cs) depth false (StringBuilder.) forms))
           :else (do (.append cur c)
                     (recur (rest cs)
-                           (cond (#{\{ \[} c) (inc depth) (#{\} \]} c) (max 0 (dec depth)) :else depth)
+                           (cond (#{\{ \[ \⟦} c) (inc depth) (#{\} \] \⟧} c) (max 0 (dec depth)) :else depth)
                            false cur forms)))
         (flush)))))
 
@@ -1944,10 +1944,31 @@
             section #(if (seq %) (str "[ " (str/join " " %) " ]") "[]")]
         (str "Library [] " (section types) " " (section traits) " []")))))
 
+(defn- quoted-ethos-path [path]
+  (str "«" (str/escape path {\\ "\\\\" \« "\\«" \» "\\»"}) "»"))
+
+(defn- same-ethos-path? [path printed]
+  (= path
+     (if-let [[_ inside] (and printed (re-matches #"(?s)«(.*)»" printed))]
+       (str/replace inside #"\\([\\«»])" second)
+       printed)))
+
+(defn- ethos-check-report
+  "Check accepts one file here. Only its matching Checked or Rejected is an
+  answer about the source; a malformed exchange means the validator failed."
+  [file {:keys [exit out]}]
+  (let [out (strip out)
+        [_ checked] (re-matches #"(?s)Checked\.\[ (.+) \]" out)
+        [_ rejected reason] (re-matches #"(?s)Rejected\.\{ («.*»|[^«].*?) (\{ \d+ \d+ \} .+ \})" out)]
+    (cond
+      (and (zero? exit) (same-ethos-path? file checked)) nil
+      (and (not (zero? exit)) (same-ethos-path? file rejected)) (str "Rejected.{ " reason)
+      :else (str "ethos-zero failed (exit " exit "): " out))))
+
 (defn ethos-zero-check
-  "ethos-zero's Check of an ethos text: nil when accepted, else its refusal
-  without the temporary file's path, or why ethos-zero could not be had.
-  It only tags how a page renders; it never stops a build."
+  "nil for a matching Checked reply, a located rejection without its
+  temporary path, or a validator failure. The caller decides whether to
+  enforce the result or use it only to classify a fence."
   [ref text]
   (let [exe (try (ethos-zero-binary ref) (catch clojure.lang.ExceptionInfo e e))]
     (if (instance? clojure.lang.ExceptionInfo exe)
@@ -1956,11 +1977,7 @@
             f (str (fs/path dir "block.ethos"))]
         (try
           (spit f (str text "\n") :encoding "UTF-8")
-          (let [{:keys [exit out]} (sh exe (str "Check." f))]
-            (when-not (zero? exit)
-              (let [out (strip out)
-                    out (str/replace out (str f " ") "")]
-                (if (str/starts-with? out "Rejected.") out (str "ethos-zero failed: " out)))))
+          (ethos-check-report f (sh exe (str "Check.[ " (quoted-ethos-path f) " ]")))
           (finally (fs/delete-tree dir)))))))
 
 (defn datom-text?
