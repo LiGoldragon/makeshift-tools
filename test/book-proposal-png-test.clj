@@ -195,8 +195,10 @@
                (check (str/replace html (str "<div class=\"add\">" new-image)
                                    (str "<div class=\"del\">" new-image))))))
       (fs/delete (fs/path directory "old.png"))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"proposal-image-file-unavailable: old.png"
-                            (#'book-build/build-directory directory directory nil ""))))))
+      (let [html (#'book-build/build-directory directory directory nil "")]
+        (is (str/includes? html "old.png"))
+        (is (str/includes? html second-png))
+        (is (not (str/includes? html first-png)))))))
 
 (deftest revised-new-module-compares-source-and-assets-across-snapshots
   (fs/with-temp-dir [before {}]
@@ -243,7 +245,7 @@
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"proposal-image-file-unavailable: middle.png"
                                   (book-proposal/directory-page after after prior)))))))))
 
-(deftest unsupported-assets-and-placements-refuse-in-both-cli-commands
+(deftest unsupported-assets-are-reported-and-their-source-is-published
   (doseq [[kind body reason put-file]
           [["Proposal" "![Picture](missing.png)" "proposal-image-file-unavailable" nil]
            ["Proposal" "![Picture](bad.png)" "proposal-image-invalid-png" "iVBORw0KGgo="]
@@ -259,22 +261,25 @@
         (when put-file (write-png! directory "bad.png" put-file))
         (let [out (fs/path directory "book.html")
               results [(cli "book-check" directory) (cli "book-build" directory out)]]
+          (is (= [1 0] (mapv :exit results)))
           (doseq [result results]
-            (is (= 1 (:exit result)) (:err result))
             (is (str/includes? (:err result) reason) (:err result)))
-          (is (not (fs/exists? out))))))))
+          (let [html (slurp (str out))]
+            (is (str/includes? html "Picture"))
+            (is (not (str/includes? html "data:image/png")))))))))
 
-(deftest projected-image-line-alone-is-not-a-publication-source
+(deftest projected-image-line-alone-is-published-as-authored-text
   (fs/with-temp-dir [directory {}]
     (let [file (fs/path directory "book.md")
           out (fs/path directory "book.html")]
-      (write-text! file (str "# Drawn figures\n\n## psyche-belief › " module-path ", a new file\n\n"
+      (write-text! file (str "---\ntype: ModuleEdit\n---\n\n# Drawn figures\n\n## psyche-belief › " module-path ", a new file\n\n"
                              "::: description\n+ Figures as drawn.\n:::\n\n+ ![Picture](figure.png)\n"))
       (write-png! directory "figure.png" first-png)
-      (doseq [result [(cli "book-check" file) (cli "book-build" file out)]]
-        (is (= 1 (:exit result)) (:err result))
-        (is (str/includes? (:err result) "proposal-image-directory-required") (:err result)))
-      (is (not (fs/exists? out))))))
+      (let [results [(cli "book-check" file) (cli "book-build" file out)]]
+        (is (= [1 0] (mapv :exit results)))
+        (doseq [result results]
+          (is (str/includes? (:err result) "proposal-image-directory-required") (:err result))))
+      (is (str/includes? (slurp (str out)) "![Picture](figure.png)")))))
 
 (deftest signed-png-keeps-signed-svg-in-the-same-module
   (fs/with-temp-dir [directory {}]
@@ -292,6 +297,26 @@
           (is (str/includes? html (str "data:image/png;base64," first-png)))
           (is (re-find #"figmark fig-add[^>]*><img[^>]*alt=\"SVG drawing\"[^>]*src=\"data:image/svg\+xml;base64," html))
           (is (zero? (:exit checked)) (:err checked)))))))
+
+(deftest a-missing-baseline-cannot-turn-a-copy-into-a-fictional-diff
+  (fs/with-temp-dir [directory {}]
+    (write-proposal! directory "Proposal" :changed "This copy is readable.\n")
+    (let [out (fs/path directory "book.html")
+          {:keys [exit err]} (cli "book-build" directory out)
+          html (slurp (str out))]
+      (is (= 0 exit) err)
+      (is (str/includes? err "stands nowhere at revision"))
+      (is (str/includes? html "<p>This copy is readable.</p>"))
+      (is (not (str/includes? html "class=\"add\"><p>This copy is readable."))))))
+
+(deftest an-unrecognised-manifest-is-rendered-as-literal-source
+  (fs/with-temp-dir [directory {}]
+    (write-text! (fs/path directory "manifest.datom") "Unknown.{ <my draft> }")
+    (let [out (fs/path directory "book.html")
+          {:keys [exit err]} (cli "book-build" directory out)]
+      (is (= 0 exit) err)
+      (is (str/includes? err "one Manifest."))
+      (is (str/includes? (slurp (str out)) "Unknown.{ &lt;my draft&gt; }")))))
 
 (let [{:keys [fail error]} (run-tests)]
   (System/exit (if (zero? (+ fail error)) 0 1)))

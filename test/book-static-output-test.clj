@@ -23,12 +23,12 @@
           [["added" "+ let one = 1;\n+ let two = 2;" "<pre class=\"code-add\">"]
            ["removed" "- let one = 1;\n- let two = 2;" "<pre class=\"code-del\">"]
            ["mixed" "- let old = 1;\n+ let new = 1;" "<span class=\"ln ln-replace\">let <del>old</del><ins>new</ins> = 1;"]]]
-    (let [html (book-build/build (str "```rust\n" source "\n```\n") "")]
+    (let [html (book-build/render-edit (str "```rust\n" source "\n```\n") "")]
       (is (str/includes? html mark) (str name " fence is marked in built HTML"))
       (is (not (re-find #"(?m)^[+-] " html)) (str name " fence leaves no sign for page JavaScript")))))
 
 (deftest page-form-controls-are-structural
-  (let [html (book-build/build
+  (let [html (book-build/render-edit
                (str "# Book\n\n## psyche-belief › vision/book/0.md\n\n"
                     "The module stands whole.\n\n"
                     "#### Proposal 1: Added · psyche-belief › vision/book/0.md\n\n"
@@ -40,7 +40,7 @@
     (is (not (str/includes? html "An author note about the change.")))))
 
 (deftest whole-module-inline-proposal-marks
-  (let [html (str/replace (book-build/build
+  (let [html (str/replace (book-build/render-edit
               (str "# Book\n\n"
                    "## psyche-belief › vision/book.md\n\n"
                    "A line is [+added+] here.\n\n"

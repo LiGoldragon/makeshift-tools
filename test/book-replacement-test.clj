@@ -6,7 +6,7 @@
 (load-file (str root "/test/cdp.clj"))
 (def source "Presentation.{ «Replacement» Review }\n\n# Replacement\n\n### Proposal 1: Description · repo › a.md\n\n::: description\n- A module is being designed or judged.\n+ A module.\n:::\n\n- Entirely unrelated old passage.\n+ Fresh new wording.\n")
 (deftest a-prose-replacement-is-one-passage-even-with-no-common-words
-  (let [html (book-build/build source "")]
+  (let [html (book-build/render-edit source "")]
     (is (= 2 (count (re-seq #"class=\"replacement\"" html))) "the description and the passage")
     (is (str/includes? html "A module<del> is being designed or judged</del>."))
     (is (str/includes? html "<div class=\"replacement\"><p><del>Entirely unrelated old passage</del><ins>Fresh new wording</ins>.</p></div>"))
@@ -36,7 +36,7 @@
     (try
       (is binary "Chromium required")
       (when binary
-        (spit (str file) (book-build/build (str source "\n- - The old list item.\n+ - The new list item.\n\n  | Name | Value |\n  |---|---|\n- | same | old |\n+ | same | new |\n\n```rust\n- let old = 1;\n+ let new = 1;\n```\n") (slurp (str root "/book-code.html"))))
+        (spit (str file) (book-build/render-edit (str source "\n- - The old list item.\n+ - The new list item.\n\n  | Name | Value |\n  |---|---|\n- | same | old |\n+ | same | new |\n\n```rust\n- let old = 1;\n+ let new = 1;\n```\n") (slurp (str root "/book-code.html"))))
         (cdp/with-page binary
           (fn [request session events]
             (request "Emulation.setDeviceMetricsOverride" {"width" 390 "height" 900 "deviceScaleFactor" 1 "mobile" true} session)
@@ -110,8 +110,8 @@
   (str "Presentation.{ «Blank» Review }\n\n# Blank\n\n### Proposal 1: Recovered · repo › a.md\n\n"
        (str/join "\n" body) "\n"))
 (deftest a-blank-line-between-removed-and-added-paragraphs-keeps-their-word-marks
-  (let [together (book-build/build (proposal-source recovered-removed recovered-added) "")
-        apart (book-build/build (proposal-source recovered-removed "" recovered-added) "")]
+  (let [together (book-build/render-edit (proposal-source recovered-removed recovered-added) "")
+        apart (book-build/render-edit (proposal-source recovered-removed "" recovered-added) "")]
     (is (= together apart))
     (is (str/includes? apart "class=\"replacement\""))
     (is (str/includes? apart "<del>the event that caused it</del>"))
@@ -120,7 +120,7 @@
     (is (not (str/includes? apart "class=\"add\"")))
     (is (= [] (book-check/check-built-page apart)))))
 (deftest runs-of-paragraphs-pair-in-order-across-blank-lines
-  (let [html (book-build/build (proposal-source "- The old first rule." "" "- The old second rule."
+  (let [html (book-build/render-edit (proposal-source "- The old first rule." "" "- The old second rule."
                                                 "" "+ The new first rule." "" "+ The new second rule.") "")]
     (is (str/includes? html "<p>The <del>old</del><ins>new</ins> first rule.</p>"))
     (is (str/includes? html "<p>The <del>old</del><ins>new</ins> second rule.</p>"))
@@ -138,7 +138,7 @@
 (deftest code-fences-of-one-language-pair-across-a-blank-line-line-by-line
   (let [fence (fn [sign lang & body] (concat [(str sign " ```" lang)] (map #(str sign " " %) body) [(str sign " ```")]))
         built (fn [gap new-lang] (binding [book-build/*highlight* false]
-                                   (book-build/build (apply proposal-source (concat (fence "-" "rust" "let a = 1;" "let b = 2;") gap
+                                   (book-build/render-edit (apply proposal-source (concat (fence "-" "rust" "let a = 1;" "let b = 2;") gap
                                                                                     (fence "+" new-lang "let a = 2;" "let b = 2;"))) "")))
         together (built [] "rust") apart (built [""] "rust")]
     (is (= together apart))

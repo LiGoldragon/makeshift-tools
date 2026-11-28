@@ -33,10 +33,10 @@
  (let [findings (atom [])]
   (binding [book-build/*record-ethos-finding* #(swap! findings conj %) book-build/*highlight* false]
    (doseq [form (forms emission)]
-    (is (clojure.string/includes? (book-build/build (str "### Proposal 1: Added · repo › a.md\n\n" form) "") "language-ethos")))
+    (is (clojure.string/includes? (book-build/render-edit (str "### Proposal 1: Added · repo › a.md\n\n" form) "") "language-ethos")))
    (is (empty? @findings))
    (doseq [form (forms invalid-emission)]
-    (is (clojure.string/includes? (book-build/build (str "### Proposal 1: Added · repo › a.md\n\n" form) "") "language-ethos")))
+    (is (clojure.string/includes? (book-build/render-edit (str "### Proposal 1: Added · repo › a.md\n\n" form) "") "language-ethos")))
    (is (= (count (forms invalid-emission)) (count @findings)))
    (is (every? #(re-find #"ethos rejected:.*Unpaired" %) @findings)))))
 (deftest mixed-signed-code-checks-only-the-new-standing-text
@@ -51,7 +51,7 @@
   (doseq [body ["  [\n- Old.Integer\n+ New.Integer\n  ]"
                 "- Old.Integer\n+ New.Integer\n  ]"
                 "+ CommonProtocol:flow:ModuleName"]]
-   (let [html (book-build/build (str "### Proposal 1: Fragment · repo › a.md\n\n```ethos\n" body "\n```\n") "")]
+   (let [html (book-build/render-edit (str "### Proposal 1: Fragment · repo › a.md\n\n```ethos\n" body "\n```\n") "")]
     (is (clojure.string/includes? html "language-ethos"))
     (is (clojure.string/includes? html "ts-type"))))))
 (deftest signed-fragment-roots-retain-validation
@@ -65,7 +65,7 @@
 (deftest an-ethos-sketch-fence-is-highlighted-as-ethos-and-never-checked
  (binding [book-build/*record-ethos-finding* (constantly nil) book-build/*highlight* true
            book-build/*ethos-check* (fn [_] (is false "sketch sent to ethos-zero") nil)]
-  (let [html (book-build/build (str "### Proposal 1: Sketch · repo › a.md\n\n```ethos sketch\n" invalid-emission "\n```\n") "")]
+  (let [html (book-build/render-edit (str "### Proposal 1: Sketch · repo › a.md\n\n```ethos sketch\n" invalid-emission "\n```\n") "")]
    (is (clojure.string/includes? html "language-ethos"))
    (is (not (clojure.string/includes? html "language-ethos sketch")))
    (is (clojure.string/includes? html "ts-type"))

@@ -39,7 +39,7 @@
       (fs/copy (fs/path figures "white-boxes.svg") (fs/path dir "fig-1.svg"))
       (fs/copy (fs/path figures "black-current-colour.svg") (fs/path dir "fig-2.svg"))
       (binding [book-build/*figures-dir* (str dir) book-build/*highlight* false]
-        (book-build/build source (book-build/read-text (fs/path root "book-code.html"))))
+        (book-build/render-edit source (book-build/read-text (fs/path root "book-code.html"))))
       (finally (fs/delete-tree dir)))))
 
 (def measure-js "document.fonts.ready.then(() => {

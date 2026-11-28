@@ -15,7 +15,7 @@
 (defn reader [repository path] (or (modules [repository path]) (throw (ex-info "missing fixture" {}))))
 (defn source [] (book-tools/start-source "Draft" [first-module second-module]))
 (defn checked [source] (book-check/check-book source {:read-module reader}))
-(defn render [source] (binding [book-build/*highlight* false] (book-build/build source "")))
+(defn render [source] (binding [book-build/*highlight* false] (book-build/render-edit source "")))
 
 (deftest start-is-a-parsed-proposal-draft-with-authenticated-views
   (with-redefs [book-check/read-context-module reader]

@@ -7,15 +7,13 @@
 ;; lists and code fences. The structured source is a book in the to-the-living form: a title, a
 ;; Crystallization heading, proposals (### Proposal N: title), File:
 ;; lines, fenced text as panels signed in the margin, fenced code highlighted by tree-sitter as code
-;; blocks, and numbered rulings. An ASCII box-and-arrow diagram in an unlabelled
-;; fence, and every unlabelled fence outside a proposal and outside a module view,
-;; boxed or not, is a diagram (in a module view an unlabelled fence is the module's
-;; text, a diagram only when it is a drawing; a figure is numbered only if it is one); it is never drawn: the n-th diagram is shown as fig-n.svg from the
+;; blocks, and numbered rulings. A recognised drawing is never drawn by the
+;; builder: the n-th diagram is shown as fig-n.svg from the
 ;; --figures directory, its colours replaced by the page theme's (ink the page
 ;; text colour, fills the page surface) and its ids made its own. Every Mermaid fence requires its ordered figure file,
 ;; wherever it sits (a module view's text among them); every Mermaid fence is drawn and
-;; takes its number. Missing or invalid Mermaid illustrations retain their source;
-;; legacy diagram forms keep their optional-figure behavior. Unused figure files
+;; takes its number. Missing or invalid illustrations retain their source.
+;; Unused figure files
 ;; are reported. A failure to
 ;; read or write a file is also an error (stderr line, exit 1). A paragraph opening with
 ;; **Destroy** or **Archive** wraps the deleted module that follows, shown
@@ -685,6 +683,10 @@
   (boolean (or (diagram? lines)
                (some #(re-find #"\+-{2,}\+|[\u2500-\u257f]" %) lines))))
 
+(defn- bare-arrow-chain? [lines]
+  (and (some #(re-matches #"\s*[v^▼▲]\s*" %) lines)
+       (some #(re-find #"^\s*\|(?:\s|$)" %) lines)))
+
 ;; -------------------------------------------------------------- text fences
 
 ;; ------------------------------------------------------------------ tables
@@ -729,8 +731,8 @@
 (def ^:private bullet-re #"^(?:[-*] |\d+\. )")
 
 (defn- markdown-fence [line]
-  (when-let [[_ marker language] (re-matches #"^ {0,3}(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)]
-    {:marker marker :language language}))
+  (when-let [[_ indent marker language] (re-matches #"^( {0,3})(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)]
+    {:indent (count indent) :marker marker :language language}))
 
 (defn- markdown-fence-close? [{:keys [marker]} line]
   (boolean (re-matches (re-pattern (str "^ {0,3}" (first marker)
@@ -1386,11 +1388,13 @@
                         signed (not= " " sign)
                         sketch (if signed content raw)
                         lst (peek chunks)
+                        image (when (and take-image (book-check/png-figure? (book-check/data-figure-line content)))
+                                (take-image sign content))
                         joins? (and lst (= (first lst) sign)
                                     (or (not per-line) (continues? lst content)))]
                     (cond
-                      (and take-image (book-check/png-figure? (book-check/data-figure-line content)))
-                      (conj chunks [:proposal-png [sign (take-image sign content)]])
+                      image
+                      (conj chunks [:proposal-png [sign image]])
                       (and lst (= (first lst) sign) (in-fence? lst)) (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
                       (blank? content) (conj chunks nil)
                       joins? (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
@@ -1475,7 +1479,7 @@
 (defn proposal-para
   "Inside a proposal, a paragraph holding a signed line is a change, read line
   by line, every removed line red and every added line green; a head mark may
-  open it. A change that holds any other line is refused, naming that line."
+  open it. Other text remains readable alongside the change."
   [para proposal]
   (let [para (vec para)]
     (cond
@@ -1524,49 +1528,126 @@
 ;; The closing Questions section of a Proposal, Review or Account page.
 (def ^:private questions-heading #"^## Questions\s*\z")
 
+(defn- report-finding! [context finding]
+  (binding [*out* *err*]
+    (println (str "book-build: " context ": " finding))))
+
+(def ^:dynamic *record-render-finding* report-finding!)
+
+(defn- literal-html [lines]
+  (str "<pre class=\"source-fallback\"><code>" (esc (str/join "\n" lines)) "</code></pre>"))
+
+(defn- source-comment-lines
+  "Blank author-only comment lines in either source form. Keep line numbers and
+  leave examples inside fenced code alone. Without a closing delimiter, the
+  rest of the note cannot safely be distinguished from publishable text."
+  [lines]
+  (let [n (count lines)]
+    (loop [i 0 fence nil out lines]
+      (if (>= i n)
+        out
+        (let [line (lines i)]
+          (cond
+            fence (recur (inc i) (when-not (markdown-fence-close? fence line) fence) out)
+            (re-matches #"^ {0,3}<!--.*-->[ \t]*$" line)
+            (recur (inc i) nil (assoc out i ""))
+            (re-matches #"^::: comment(?:\s+.*)?$" line)
+            (let [end (first (filter #(= ":::" (rstrip (lines %))) (range (inc i) n)))
+                  stop (if end (inc end) n)]
+              (when-not end
+                (*record-render-finding* "source note" (str "unclosed comment at line " (inc i) "; kept in source")))
+              (recur stop nil (reduce #(assoc %1 %2 "") out (range i stop))))
+            :else (recur (inc i) (markdown-fence line) out)))))))
+
+(def ^:private legacy-opener #"^::: (moved|move|shown|description|dependencies)(?:[ \t]+(.*))?$")
+
+(defn- legacy-fence-close? [fence line]
+  ;; Additional indentation inside a legacy sheet can be a context sign on
+  ;; an inner Markdown fence, not the outer fence's closing delimiter.
+  (and (<= (count (take-while #(= \space %) line)) (:indent fence))
+       (markdown-fence-close? fence line)))
+
+(defn- legacy-close [lines start]
+  (loop [i start fence nil]
+    (when-let [line (get lines i)]
+      (cond
+        fence (recur (inc i) (when-not (markdown-fence-close? fence line) fence))
+        (= ":::" (rstrip line)) i
+        (re-find legacy-opener line) nil
+        :else (recur (inc i) (markdown-fence line))))))
+
+(defn- legacy-body [kind qualifier lines]
+  (let [[first-line second-line & more] lines
+        move-state #{"proposed" "landed"}
+        field (fn [name line]
+                (when line
+                  (some->> line (re-matches (re-pattern (str name ":[ \t]*(\\S.*)")))
+                           second strip)))]
+    (case kind
+      "move" (when-let [state (move-state qualifier)]
+               (when-let [from (field "from" first-line)]
+                 (when-let [to (field "to" second-line)]
+                   [:move state from to (vec (drop-while blank? more))])))
+      "moved" (when (and (move-state qualifier) (= 1 (count (remove blank? lines))))
+                (when-let [to (field "to" (first (remove blank? lines)))]
+                  [:moved qualifier to]))
+      "shown" (when-let [[_ repository path] (and first-line
+                                                   (re-matches #"([A-Za-z0-9][A-Za-z0-9_.-]*) › ([^\s,›·]+)" first-line))]
+                (when (some (complement blank?) (rest lines))
+                  [:shown repository path (vec (rest lines))]))
+      "description" (when (empty? (:errors (book-check/description-sides lines))) [:description lines])
+      "dependencies" (let [{:keys [ids errors]} (book-check/dependencies-read lines)]
+                       (when (empty? errors) [:dependencies ids])))))
+
+(defn- legacy-container [lines i]
+  (when-let [[_ kind qualifier] (re-matches legacy-opener (lines i))]
+    (let [end (legacy-close lines (inc i))
+          block (when end (legacy-body kind qualifier (subvec lines (inc i) end)))]
+      (if block [(inc end) block]
+        (let [stop (if end (inc end) (inc i))]
+          (*record-render-finding* "source retained"
+                                   (str "unrecognised " kind " container at source line " (inc i)))
+          [stop [:literal (subvec lines i stop)]])))))
+
 (defn blocks
-  "Split the source into blocks: [:fence lang lines] (a change written outside
-  a fence also carries :per-line), [:para lines], [:data-figure figure], or [:refused reason] for a
-  change inside a proposal that cannot be shown as one. A proposal runs from
-  its heading to the next level-two heading."
-  [src]
-  (let [lines (vec (str/split src #"\n" -1))
+  "Read known legacy markup and leave the rest as prose or literal source."
+  ([src] (blocks src flush-para))
+  ([src read-root-paragraph]
+  (let [lines (source-comment-lines (book-check/source-lines src))
+        source (str/join "\n" lines)
         n (count lines)
         unfenced (set (book-check/unfenced-indices lines 0 n))
         skip #"(?U)^(<!--.*-->|Presentation\.\{.*\})\s*$"
-        fence-open-re #"(?U)^(`{3,}|~{3,})(\w*(?: sketch)?)\s*$"
-        move-open-re #"^::: move(?:\s+.*)?$"
-        comment-open-re #"^::: comment(?:\s+.*)?$"
-        shown-open-re #"^::: shown(?:\s+.*)?$"
-        shown-location-re #"^([A-Za-z0-9][A-Za-z0-9_.-]*) › ([^\s,›·]+)$"
-        metadata-open-re #"^::: (description|dependencies)(?:\s+.*)?$"
-        container-open-re #"^::: (?:comment|move|moved|shown|description|dependencies)(?:\s+.*)?$"
-        moved-open-re #"^::: moved(?:\s+.*)?$"
-        flush (fn [para proposal] (if proposal (proposal-para para proposal) (flush-para para)))
+        module-views (book-check/module-views lines)
+        flush (fn [para proposal i]
+                (cond
+                  proposal (proposal-para para proposal)
+                  (some #(< (:heading %) i (:end %)) module-views) (flush-para para)
+                  :else (read-root-paragraph para)))
         ;; A proposal in place opens at its heading and closes where its module resumes.
-        in-place (book-check/source-in-place-proposals src)
+        in-place (book-check/source-in-place-proposals source)
         in-place-ends (set (map :end (vals in-place)))
         ;; A whole addition is its own proposal; a revised New module has context.
-        new-views (filter #(and (:new? %) (not (:revised-new? %))) (book-check/module-views (book-check/source-lines src)))
+        new-views (filter #(and (:new? %) (not (:revised-new? %))) module-views)
         new-module (fn [i] (when (some #(< (:heading %) i (:end %)) new-views) "New module"))
         close-in-place (fn [i out para proposal]
                          (if (in-place-ends i)
-                           [(-> out (cond-> (seq para) (into (flush para proposal))) (conj [:in-place-close])) [] (new-module i)]
+                           [(-> out (cond-> (seq para) (into (flush para proposal i))) (conj [:in-place-close])) [] (new-module i)]
                            [out para proposal]))]
     (loop [i 0 out* [] para* [] proposal* nil]
       (if (>= i n)
-        (pair-across-blank-lines (first (close-in-place n (cond-> out* (seq para*) (into (flush para* proposal*))) [] nil)))
+        (pair-across-blank-lines (first (close-in-place n (cond-> out* (seq para*) (into (flush para* proposal* n))) [] nil)))
         (let [[out para proposal] (close-in-place i out* para* proposal*)]
         (if-let [{:keys [number] :as opened} (in-place i)]
-          (recur (inc i) (-> out (cond-> (seq para) (into (flush para proposal))) (conj [:in-place-open opened]))
+          (recur (inc i) (-> out (cond-> (seq para) (into (flush para proposal i))) (conj [:in-place-open opened]))
                  [] (str "Proposal " number))
         (let [l (lines i)
               data-figure (when (unfenced i)
                             (let [figure (book-check/data-figure-line l)]
-                              (when (and *source-path*
-                                         (book-check/png-figure? figure)
-                                         (not (fs/directory? *source-path*)))
-                                (throw (ex-info "proposal-image-directory-required" {:line (inc i)})))
+                              (when (and (book-check/png-figure? figure)
+                                         *source-path* (not (fs/directory? *source-path*)))
+                                (*record-render-finding* "image reference retained"
+                                                         (str "proposal-image-directory-required: " (:filename figure))))
                               (when-not (and (:sign figure) (book-check/png-figure? figure))
                                 figure)))
               before proposal
@@ -1576,137 +1657,49 @@
                                     (and (:new? view) (not (:revised-new? view))))) "New module"
                              (and (empty? para) (str/starts-with? l "## ")) nil
                              :else proposal)]
-          (if (= l "::: proposed")
-            (do (when-not proposal
-                  (throw (ex-info (str "proposed marker outside proposal at source line " (inc i)) {})))
-                (recur (inc i) (conj (cond-> out (seq para) (into (flush para proposal))) [:proposed]) [] proposal))
-          (if (re-find moved-open-re l)
-            ;; a placeholder where a passage left: its state and the module it entered
-            (let [line-no (inc i)
-                  state (second (re-matches #"::: moved (proposed|landed)" l))
-                  end (first (filter #(= ":::" (lines %)) (range (inc i) n)))
-                  body (when end (remove blank? (subvec lines (inc i) end)))
-                  to (some->> (first body) (re-matches #"to: (.+)") second)]
-              (when-not (and state end (= 1 (count body)) to)
-                (throw (ex-info (str "malformed moved placeholder at source line " line-no) {})))
-              (recur (inc end) (conj (cond-> out (seq para) (into (flush para proposal))) [:moved state to]) [] proposal))
-          (if (re-find shown-open-re l)
-            (let [line-no (inc i)
-                  _ (when-not (= l "::: shown")
-                      (throw (ex-info (str "malformed shown container at source line " line-no) {})))
-                  _ (when-not proposal
-                      (throw (ex-info (str "shown container outside proposal at source line " line-no) {})))
-                  out (cond-> out (seq para) (into (flush para proposal)))
-                  start (inc i)
-                  [end body] (loop [j start]
-                               (if (>= j n)
-                                 (throw (ex-info (str "unclosed shown container at source line " line-no) {}))
-                                 (let [x (lines j)]
-                                   (cond
-                                     (= x ":::") [j (subvec lines start j)]
-                                     (re-find container-open-re x)
-                                     (throw (ex-info (str "nested container at source line " (inc j)) {}))
-                                     :else (recur (inc j))))))
-                  location (when-let [location-line (first body)]
-                             (re-matches shown-location-re location-line))
-                  _ (when-not (and location (some (complement blank?) (rest body)))
-                      (throw (ex-info (str "shown container needs a module path and excerpt at source line " line-no) {})))]
-              (recur (inc end) (conj out [:shown (second location) (nth location 2) (subvec body 1)]) [] proposal))
-            (if (re-find comment-open-re l)
-              (let [line-no (inc i)
-                    _ (when-not (= l "::: comment")
-                        (throw (ex-info (str "malformed comment container at source line " line-no) {})))
-                    _ (when-not proposal
-                        (throw (ex-info (str "comment container outside proposal at source line " line-no) {})))
-                    out (cond-> out (seq para) (into (flush para proposal)))
-                    start (inc i)
-                    end (loop [j start]
-                          (if (>= j n)
-                            (throw (ex-info (str "unclosed comment container at source line " line-no) {}))
-                            (let [x (lines j)]
-                              (cond
-                                (= x ":::") j
-                                (re-find container-open-re x)
-                                (throw (ex-info (str "nested container at source line " (inc j)) {}))
-                                :else (recur (inc j))))))]
-                (recur (inc end) out [] proposal))
-            (if-let [[_ kind] (re-find metadata-open-re l)]
-              (let [line-no (inc i)
-                    _ (when-not (= l (str "::: " kind))
-                        (throw (ex-info (str "malformed " kind " container at source line " line-no) {})))
-                    out (cond-> out (seq para) (into (flush para proposal)))
-                    start (inc i)
-                    [end body] (loop [j start]
-                                 (if (>= j n)
-                                   (throw (ex-info (str "unclosed " kind " container at source line " line-no) {}))
-                                   (let [x (lines j)]
-                                     (cond
-                                       (= x ":::") [j (subvec lines start j)]
-                                       (re-find container-open-re x)
-                                       (throw (ex-info (str "nested container at source line " (inc j)) {}))
-                                       :else (recur (inc j))))))]
-                (recur (inc end) (conj out [(keyword kind) body]) [] proposal))
-            (if (re-find move-open-re l)
-            (let [state (second (re-find #"^::: move(?:\s+(.*))?$" l))
-                  line-no (inc i)
-                  out (cond-> out (seq para) (into (flush para proposal)))
-                  from-line (when (< (inc i) n) (lines (inc i)))
-                  to-line (when (< (+ i 2) n) (lines (+ i 2)))
-                  fm (and from-line (re-matches #"from: (.*)" from-line))
-                  tm (and to-line (re-matches #"to: (.*)" to-line))
-                  _ (when-not (and (#{"proposed" "landed"} state)
-                                   fm tm (not (blank? (second fm)))
-                                   (not (blank? (second tm)))
-                                   (< (+ i 3) n) (= "" (lines (+ i 3))))
-                      (throw (ex-info (str "malformed move container at source line " line-no) {})))
-                  start (+ i 4)
-                  [end body] (loop [j start fence nil]
-                               (if (>= j n)
-                                 (throw (ex-info (str "unclosed move container at source line " line-no) {}))
-                                 (let [x (lines j)
-                                       fo (second (re-find fence-open-re x))
-                                       fence' (cond
-                                                (and fence (re-matches (re-pattern (str "^" (if (= \` (first fence)) "`" "~") "{" (count fence) ",}\\s*$")) x)) nil
-                                                fence fence
-                                                fo fo
-                                                :else nil)]
-                                   (cond
-                                     (and (nil? fence) (= x ":::")) [j (subvec lines start j)]
-                                     (and (nil? fence) (re-find container-open-re x))
-                                     (throw (ex-info (str "nested move container at source line " (inc j)) {}))
-                                     :else (recur (inc j) fence')))))]
-              (recur (inc end) (conj out [:move state (second fm) (second tm) body]) [] proposal))
-            (if-let [m (re-find fence-open-re l)]
-            (let [out (cond-> out (seq para) (into (flush para proposal)))
-                  lang (if (or (= "" (m 2)) (text-languages (m 2))) "text" (m 2))
-                  close-re (re-pattern (str "(?U)^" (if (= \` (first (m 1))) "`" "~") "{" (count (m 1)) ",}\\s*$"))
-                  j (loop [j (inc i)] (if (and (< j n) (not (re-find close-re (lines j)))) (recur (inc j)) j))]
-              (recur (inc j) (conj out (if (= "diff" (m 2))
-                                         [:fence "diff" (subvec lines (inc i) (min n j)) :per-line]
-                                         (with-meta [:fence lang (subvec lines (inc i) (min n j))]
-                                           {:bare (= "" (m 2))}))) [] proposal))
-            (cond
+          (cond
+            (= (rstrip l) "::: proposed")
+            (recur (inc i) (conj (cond-> out (seq para) (into (flush para proposal i))) [:proposed]) [] proposal)
+
+            (re-matches legacy-opener l)
+            (let [[next-index block] (legacy-container lines i)]
+              (recur next-index (conj (cond-> out (seq para) (into (flush para proposal i))) block) [] proposal))
+
+            (and (markdown-fence l) (not (str/starts-with? l "  ")))
+            (let [out (cond-> out (seq para) (into (flush para proposal i)))
+                  {:keys [language] :as fence} (markdown-fence l)
+                  lang (if (or (= "" language) (text-languages language)) "text" language)
+                  j (first (filter #(legacy-fence-close? fence (lines %)) (range (inc i) n)))
+                  body (subvec lines (inc i) (or j n))]
+              (recur (if j (inc j) n)
+                     (conj out (if (= "diff" language)
+                                 [:fence "diff" body :per-line]
+                                 (with-meta [:fence lang body] {:bare (= "" language)})))
+                     [] proposal))
+
               data-figure
-              (recur (inc i) (conj (cond-> out (seq para) (into (flush para proposal)))
+              (recur (inc i) (conj (cond-> out (seq para) (into (flush para proposal i)))
                                    [:data-figure data-figure l]) [] proposal)
               ;; Exactly two spaces mark an unchanged line in a diff paragraph;
               ;; don't mistake that context marker for a paragraph separator.
               (and (blank? l) (not= "  " l))
-              (recur (inc i) (cond-> out (seq para) (into (flush para proposal))) [] proposal)
+              (recur (inc i) (cond-> out (seq para) (into (flush para proposal i))) [] proposal)
               ;; a proposal heading always opens a new proposal, blank line before it or not;
               ;; the paragraph before it belongs to what came before
               (re-find proposal-heading l)
-              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before))) (conj [:para [l]])) [] proposal)
+              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i))) (conj [:para [l]])) [] proposal)
               ;; the Questions section is prose of its own, never a proposal's
               (re-find questions-heading l)
-              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before))) (conj [:para [l]])) [] nil)
+              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i))) (conj [:para [l]])) [] nil)
               (re-find skip l) (recur (inc i) out para proposal)
-              :else (recur (inc i) out (conj para l) proposal))))))))))))))))
+              :else (recur (inc i) out (conj para l) proposal))))))))))
 
 (defn parse-list [lines]
   (reduce (fn [items l]
             (if-let [m (re-find #"(?U)^(\d+)\. (.*)$" l)]
-              (conj items [(Long/parseLong (m 1)) (m 2)])
+              (if-let [number (parse-long (m 1))]
+                (conj items [number (m 2)])
+                (reduced nil))
               (if (seq items)
                 (update-in items [(dec (count items)) 1] str " " (strip l))
                 (reduced nil))))
@@ -1864,18 +1857,6 @@
   "A proposal directory is replacing an existing module wholesale.  Removed
   figures in that module are historical text, never current figure inputs."
   false)
-
-(defn- whole-module-replacement-directory?
-  [directory]
-  (try
-    (some (fn [{:keys [state] :as entry}]
-            (and (= state :changed)
-                 (let [copy (book-proposal/copy-path directory entry)]
-                   (and (fs/regular-file? copy)
-                        (not (re-find #"(?m)^\s*```mermaid\s*$"
-                                      (slurp (str copy) :encoding "UTF-8")))))))
-          (:entries (book-proposal/read-directory-manifest directory)))
-    (catch Throwable _ false)))
 
 (defn- sh [& args]
   (let [p (.start (doto (ProcessBuilder. ^java.util.List (vec args))
@@ -2139,29 +2120,18 @@
   as {:lines :mermaid?}, and none is read: the build checks everything but that the figures are present."
   nil)
 
-(defn- report-finding! [context finding]
-  (binding [*out* *err*]
-    (println (str "book-build: " context ": " finding))))
-
 (defn- figure-renderer [number]
   (fn [lines form]
     (let [n (vswap! number inc)
           name (str "fig-" n ".svg")
           file (when *figures-dir* (fs/path *figures-dir* name))
           unavailable (fn [reason]
-                        (if (= :legacy form)
-                          (do (binding [*out* *err*]
-                                (println (str "book-build: figure " name
-                                              (if (= reason "SVG not found")
-                                                (str " not found; diagram " n " left out")
-                                                (str " left out: " reason)))))
-                              "")
-                          (do (report-finding! (str "figure " name " unavailable")
-                                               (str (if (= :mermaid form) "Mermaid" "Figure")
-                                                    " source retained (" reason ")"))
-                              (str "<pre class=\""
-                                   (if (= :mermaid form) "mermaid-fallback" "figure-fallback")
-                                   "\"><code>" (esc (str/join "\n" lines)) "</code></pre>"))))]
+                        (*record-render-finding* (str "figure " name " unavailable")
+                                                 (str (if (= :mermaid form) "Mermaid" "Figure")
+                                                      " source retained (" reason ")"))
+                        (str "<pre class=\""
+                             (if (= :mermaid form) "mermaid-fallback" "figure-fallback")
+                             "\"><code>" (esc (str/join "\n" lines)) "</code></pre>"))]
       (if *figure-sink*
         (do (swap! *figure-sink* assoc n {:lines (vec lines) :mermaid? (= :mermaid form)}) "")
         (if (and file (fs/exists? file))
@@ -2182,62 +2152,89 @@
   (str "figure " (str/join ", " (map #(str "fig-" % ".svg") unused))
        " has no figure in the page, which numbers " number " figures"))
 
-(defn- bare-front-matter-end [lines]
-  (when (= "---" (first lines))
-    (first (filter #(= "---" (rstrip (lines %))) (range 1 (count lines))))))
+(defn- report-unused-figures! [number]
+  (try
+    (when-let [unused (unused-figures number)]
+      (*record-render-finding* "unused figure warning" (unused-figure-message unused number)))
+    (catch java.io.IOException error
+      (*record-render-finding* "figure check could not finish" (ex-message error)))))
 
-(defn- file-rendering [lines]
-  (let [offset (if-let [end (bare-front-matter-end lines)] (inc end) 0)]
-    (if (some (fn [i]
-                (let [line (lines i)]
-                  (or (re-find proposal-heading line)
-                      (book-check/module-view-heading line))))
-              (book-check/unfenced-indices lines offset (count lines)))
-      :book
-      :markdown)))
+(declare page-renderers)
+
+(defn- front-matter-type [line]
+  (when-let [[_ value] (re-matches #"^type:[ \t]*(.*)" line)]
+    (let [value (str/trim (str/replace value #"[ \t]+#.*$" ""))
+          quote (first value)]
+      (if (and (> (count value) 1) (#{\u0022 \u0027} quote) (= quote (last value)))
+        (subs value 1 (dec (count value)))
+        value))))
+
+(defn- read-page-source [src]
+  (let [lines (book-check/source-lines src)
+        begins-with-rule? (= "---" (first lines))
+        closing-rule (when begins-with-rule?
+                       (first (filter #(= "---" (rstrip (lines %))) (range 1 (count lines)))))
+        first-field (when begins-with-rule?
+                      (first (remove #(or (blank? %) (str/starts-with? % "# "))
+                                     (subvec lines 1 (or closing-rule (count lines))))))
+        end (when (or (= closing-rule 1)
+                      (some->> first-field (re-find #"^[A-Za-z_][A-Za-z0-9_ -]*:")))
+              closing-rule)
+        front-matter (when end (subvec lines 0 (inc end)))
+        declarations (vec (keep front-matter-type front-matter))
+        declared (first declarations)
+        type (when (contains? page-renderers declared) declared)]
+    (cond
+      (> (count declarations) 1)
+      (*record-render-finding* "page type" "multiple type fields; shown as Plain")
+
+      (and (some? declared) (nil? type))
+      (*record-render-finding* "page type" (str "unrecognised type " (pr-str declared) "; shown as Plain"))
+
+      (and begins-with-rule? (nil? closing-rule) (some-> first-field front-matter-type))
+      (*record-render-finding* "page type" "unclosed front matter; shown as Plain"))
+    {:type (if (= 1 (count declarations)) (or type "Plain") "Plain")
+     :front-matter front-matter
+     :body (if end (subvec lines (inc end)) lines)}))
 
 (defn- markdown-heading [line]
   (let [[_ hashes text] (re-find #"^(#{1,6}) (.*)$" line)]
     [(str "h" (count hashes)) text]))
 
+(defn- source-image-html [figure]
+  (try
+    (data-figure-html "image/svg+xml" (:alt-text figure)
+                      (book-check/read-data-figure *source-path* figure))
+    (catch clojure.lang.ExceptionInfo error
+      (*record-render-finding* "image reference retained" (ex-message error))
+      nil)
+    (catch java.io.IOException error
+      (*record-render-finding* "image reference retained" (ex-message error))
+      nil)))
+
 (defn- markdown-paragraph [text]
-  (if-let [figure (book-check/data-figure-line text)]
-    (try
-      (data-figure-html "image/svg+xml" (:alt-text figure)
-                        (book-check/read-data-figure *source-path* figure))
-      (catch clojure.lang.ExceptionInfo _ (body-html [:p text]))
-      (catch java.io.IOException _ (body-html [:p text])))
-    (body-html [:p text])))
+  (or (when-let [figure (book-check/data-figure-line text)] (source-image-html figure))
+      (body-html [:p text])))
 
 (defn- markdown-page [lines code]
   (let [number (volatile! 0)
         render-figure (figure-renderer number)
-        {:keys [title kind] :as presentation} (book-check/source-presentation lines)
-        content (if presentation
-                  (let [index (first (keep-indexed #(when (book-check/presentation-line %2) %1) lines))]
-                    (subvec lines (inc index)))
-                  lines)
-        front-matter-end (bare-front-matter-end content)
-        bodies (->> (if front-matter-end (subvec content (inc front-matter-end)) content)
-                    markdown-chunks
+        bodies (->> lines markdown-chunks
                     (mapcat #(split-chunk % :page))
                     vec)
         title-index (first (keep-indexed (fn [i [kind line]]
                                           (when (and (= :heading kind) (str/starts-with? line "# ")) i))
                                         bodies))
-        page-title (or title (some->> title-index (get bodies) second markdown-heading second))
+        page-title (some->> title-index (get bodies) second markdown-heading second)
         parts (concat
                ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"]
                (when page-title [(str "<title>" (esc page-title) "</title>")])
-               (when (and kind (not= "Proposal" kind))
-                 [(str "<meta name=\"book-kind\" content=\"" (str/lower-case kind) "\">")])
-               (when front-matter-end [(code-html "text" (subvec content 0 (inc front-matter-end)))])
                (map-indexed
                 (fn [i [kind body :as block]]
                   (case kind
                     :heading (let [[tag text] (markdown-heading body)]
                                (if (= i title-index)
-                                 (str "<h1 class=\"book-title\">" (inline (or title text)) "</h1>")
+                                 (str "<h1 class=\"book-title\">" (inline text) "</h1>")
                                  (str "<" tag ">" (inline text) "</" tag ">")))
                     :rule "<hr>"
                     :code (let [[language lines] body]
@@ -2254,7 +2251,9 @@
         html (str (str/join "\n" parts) "\n" code)]
     {:html html :numbered-figures @number}))
 
-(defn build [src code]
+(defn render-edit
+  ([src code] (render-edit src code flush-para))
+  ([src code read-root-paragraph]
   (let [images (volatile! *proposal-images*)
         nfig (or *shared-figure-counter* (volatile! 0))
         heading-where (volatile! nil)
@@ -2264,7 +2263,7 @@
         proposal-locations (volatile! nil)
         {datom-title :title kind :kind :or {kind "Proposal"}}
         (book-check/source-presentation (book-check/source-lines src))
-        bs (vec (blocks src))
+        bs (vec (blocks src read-root-paragraph))
         ;; the block after block i, past its `::: proposed` marker when it has one
         proposed-next? (fn [i] (= [:proposed] (get bs (inc i))))
         file-next? (fn [i] (let [[kind ls] (get bs (if (proposed-next? i) (+ i 2) (inc i)))]
@@ -2285,13 +2284,11 @@
         take-proposal-image (fn [sign line]
                               (let [key [@module-location ({"+" :add "-" :del " " :keep} sign) line]
                                     remaining (get @images key)]
-                                (when-not (seq remaining)
-                                  (throw (ex-info (str "proposal-image-placement-unsupported: "
-                                                       @module-location ": " line) {})))
-                                (if (= 1 (count remaining))
-                                  (vswap! images dissoc key)
-                                  (vswap! images update key next))
-                                (first remaining)))
+                                (when (seq remaining)
+                                  (if (= 1 (count remaining))
+                                    (vswap! images dissoc key)
+                                    (vswap! images update key next))
+                                  (first remaining))))
         ;; the modules a placeholder links to
         linked (into (set (keep (fn [b] (when (= :moved (first b)) (nth b 2))) bs))
                      (map second (re-seq inline-moved-mark-re src)))
@@ -2512,9 +2509,11 @@
             (append! "</section>")
             (vreset! in-article false))
 
+        (= :literal (first b))
+        (emit (literal-html (second b)))
+
         (= :dependencies (first b))
-        (let [{:keys [ids errors]} (book-check/dependencies-read (second b))]
-          (when (seq errors) (throw (ex-info "malformed dependencies container" {:errors errors})))
+        (let [ids (second b)]
           (emit (str "<section class=\"dependencies\"><div class=\"dependencies-label\">Dependencies</div>"
                      "<div class=\"diff\"><div class=\"add\"><p>"
                      (if (seq ids)
@@ -2537,7 +2536,7 @@
               inner (binding [*shared-figure-counter* nfig *move-context* true]
                       (str/join "\n"
                                 (for [[kind lines] (move-segments body)
-                                      :let [html (build (str/join "\n" lines) "")]
+                                      :let [html (render-edit (str/join "\n" lines) "")]
                                       :when (not (blank? html))]
                                   (if (= :added kind)
                                     (str "<div class=\"add\">" html "</div>")
@@ -2554,16 +2553,16 @@
                      "<a href=\"#" (module-anchor to) "\">" (esc to) "</a></p></section>")))
 
         (= :data-figure (first b))
-        (let [[_ {:keys [sign alt-text] :as figure} line] b
+        (let [[_ {:keys [sign] :as figure} line] b
               html (if (book-check/png-figure? figure)
-                     (*proposal-image-html* (take-proposal-image " " line))
-                     (data-figure-html "image/svg+xml" alt-text
-                                       (book-check/read-data-figure *source-path* figure)))]
+                     (when-let [image (take-proposal-image " " line)] (*proposal-image-html* image))
+                     (source-image-html figure))
+              shown (if html [:fig html] [:p (if sign (subs line 2) line)])]
           (vreset! module-first false)
           (vreset! after-title false)
           (if sign
-            (emit-panels (str "<div class=\"diff\">" (panel sign [:fig html]) "</div>"))
-            (emit html)))
+            (emit-panels (str "<div class=\"diff\">" (panel sign shown) "</div>"))
+            (emit (body-html shown))))
 
         (= :fence (first b))
         (let [[_ raw-lang lines per-line] b
@@ -2619,8 +2618,8 @@
 
             ;; a Mermaid flowchart is a diagram: shown as its fig-N.svg
             (and (= raw-lang "mermaid") (some signed-line? lines))
-            (throw (ex-info (str "mixed Mermaid change: every line must carry the same + or - marker " (pr-str (take 3 lines)))
-                            {:kind :mixed-mermaid-change}))
+            (do (*record-render-finding* "figure source retained" "mixed Mermaid change")
+                (emit (literal-html lines)))
 
             (= raw-lang "mermaid")
             (emit (show-mermaid lines))
@@ -2634,8 +2633,7 @@
             (and per-line (not-any? signed-line? lines))
             (emit-panels (binding [*figures* (module-figures show-mermaid)] (text-panels lines true)))
 
-            ;; Whatever its label or place, a fence that is an ASCII drawing is drawn: it needs
-            ;; its fig-N.svg, else the build fails. A built page never holds an undrawn drawing.
+            ;; A drawing takes its numbered SVG when present, otherwise keeps its source.
             (and (not md?) (not-any? signed-line? lines) (drawing? lines))
             (emit (show-fig lines))
 
@@ -2663,9 +2661,8 @@
             (and (= lang "text") (not-any? signed-line? lines) (diagram? lines))
             (emit (show-fig lines))
 
-            ;; An unlabelled fence outside a proposal and outside a module view is a diagram, boxed or
-            ;; not. In a module view it is the module's own text, a drawing only when it is one.
-            (and (:bare (meta b)) (not @in-article) (not @in-module) (not-any? signed-line? lines))
+            ;; Bare vertical arrow chains in old sheets have no box border.
+            (and (:bare (meta b)) (not @in-article) (not @in-module) (bare-arrow-chain? lines))
             (emit (show-fig lines))
 
             (and (= lang "text") (not-any? signed-line? lines))
@@ -2691,38 +2688,28 @@
               (emit (or (signed-code-html shown lines) (code-html shown lines)))))))
         :else
         (render-prose i (second b)))))
-    (when (seq @images)
-      (throw (ex-info (str "proposal-image-placement-unsupported: "
-                           (str/join ", " (map (fn [[module sign line]] (str module ": " (name sign) " " line)) (keys @images)))) {})))
+    (doseq [[module sign line] (keys @images)]
+      (*record-render-finding* "image placement unavailable" (str module " [" (name sign) "]: " line)))
     (close-rulings false)
     (close-record)
     (when @in-module (append! "</article>"))
     (when @in-article (append! "</article>"))
-    (let [page (str (str/join "\n" (cond-> @out (not *move-context*) with-colour-key)) "\n" code)
-          errors (book-check/check-built-page page)]
-      (when (seq errors)
-        (throw (ex-info (str "built page check failed: " (pr-str errors))
-                        {:kind :built-page-invalid :errors errors})))
-      (when-let [unused (unused-figures @nfig)]
-        (throw (ex-info (unused-figure-message unused @nfig)
-                        {:kind :figure-unused :figures unused})))
-      page)))
+    (report-unused-figures! @nfig)
+    (str (str/join "\n" (cond-> @out (not *move-context*) with-colour-key)) "\n" code))))
 
-(defn- render-directory [directory {:keys [source images]} code]
+(defn- render-directory [directory {:keys [source images whole-module-replacement?]} code]
   (binding [*source-path* directory
             *proposal-images* (not-empty (group-by (juxt :module :sign :text) images))
             *changed-ethos-is-fragment* true
-            *whole-module-replacement* (whole-module-replacement-directory? directory)]
-    (build source code)))
-
-(defn- build-directory [directory root prior code]
-  (render-directory directory (book-proposal/directory-page directory root prior) code))
+            *whole-module-replacement* whole-module-replacement?]
+    (render-edit source code)))
 
 (defn- probe-directory [directory root prior]
   (let [sink (atom (sorted-map))
         plan (book-proposal/directory-page directory root prior)
         code (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")
         slots (binding [*figure-sink* sink
+                        *record-render-finding* (fn [_ _])
                         *proposal-image-html* (fn [{:keys [slot]}]
                                                 (str "<span data-proposal-image-slot=\"" slot "\"></span>"))]
                 (render-directory directory plan code))]
@@ -2730,8 +2717,8 @@
 
 (defn directory-figures
   "The figures the page of a proposal directory wants, {number {:lines :mermaid?}} in the
-  builder's own numbering; throws what the builder refuses. Numbered SVGs
-  are not read; PNGs named by the proposal are validated as in a build."
+  builder's own numbering. Numbered SVGs are not read; the projection verifies
+  the authored files and PNG placements when planning the drawings."
   ([directory] (directory-figures directory book-proposal/repository-root))
   ([directory root] (directory-figures directory root nil))
   ([directory root prior] (:figures (probe-directory directory root prior))))
@@ -2741,16 +2728,19 @@
   ([directory artifact] (directory-page-faults directory artifact nil))
   ([directory artifact prior]
    (try
-     (let [{:keys [slots images manifest]} (probe-directory directory book-proposal/repository-root prior)]
+     (let [{:keys [slots images manifest]} (probe-directory directory book-proposal/repository-root prior)
+           findings (book-check/check-built-page slots)]
        (if artifact
          (let [actual (try
                         (when (fs/regular-file? artifact) (slurp artifact :encoding "UTF-8"))
                         (catch java.io.IOException _ nil))]
            (if (and actual (not (blank? actual)))
-             (into (book-check/check-publication-form manifest actual)
-                   (book-check/check-proposal-artifact images slots actual))
-             [{:reason "proposal-artifact-unreadable-or-empty" :artifact artifact}]))
-         []))
+             (into findings
+                   (concat (book-check/check-built-page actual)
+                           (book-check/check-publication-form manifest actual)
+                           (book-check/check-proposal-artifact images slots actual)))
+             (conj findings {:reason "proposal-artifact-unreadable-or-empty" :artifact artifact})))
+         findings))
      (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
      (catch java.io.IOException e [{:reason (ex-message e)}]))))
 
@@ -2766,29 +2756,71 @@
     (catch Exception e
       (report-finding! (str context " could not finish") (ex-message e)))))
 
-(defn- publish-file! [src out-path code]
-  (let [lines (book-check/source-lines src)
-        rendering (file-rendering lines)
-        {:keys [html numbered-figures]}
-        (case rendering
-          :markdown (markdown-page lines code)
-          :book {:html (build src code)})]
-    (spit out-path html :encoding "UTF-8")
-    (report-check! "source check" #(book-check/check-book src {:source-path *source-path*}))
-    (when numbered-figures
-      (report-check! "built page check" #(book-check/check-built-page html))
-      (try
-        (when-let [unused (unused-figures numbered-figures)]
-          (report-finding! "unused figure warning" (unused-figure-message unused numbered-figures)))
-        (catch java.io.IOException e
-          (report-finding! "figure check could not finish" (ex-message e)))))))
+(defn- edit-paragraph [lines]
+  (if (and (seq lines) (some signed-line? lines) (every? change-line? lines))
+    [[:fence "text" (vec lines) :per-line]]
+    (flush-para lines)))
 
-(defn- check-directory! [directory]
-  (let [faults (book-proposal/check-directory directory book-proposal/repository-root)]
-    (when (seq faults)
-      (binding [*out* *err*]
-        (println (str "book-build: proposal directory check warning: " (pr-str faults)))))
-    true))
+(defn- render-prose-page [body code]
+  (let [{:keys [html numbered-figures]} (markdown-page body code)]
+    (report-unused-figures! numbered-figures)
+    html))
+
+(def ^:private page-renderers
+  {"Plain" render-prose-page
+   "NewModule" render-prose-page
+   "ModuleEdit" (fn [body code] (render-edit (str/join "\n" body) code edit-paragraph))})
+
+(defn build
+  "Render a Markdown page according to its declared front-matter type."
+  [source code]
+  (let [{:keys [type front-matter body]} (read-page-source source)
+        render (page-renderers type)]
+    (str "<meta name=\"page-type\" content=\"" type "\">\n"
+         (when front-matter (str (code-html "text" front-matter) "\n"))
+         (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body)) code))))
+
+(defn- build-directory [directory root prior code]
+  (let [{:keys [findings literal-source] :as page}
+        (book-proposal/publication-page directory root prior)]
+    (doseq [finding findings]
+      (*record-render-finding* "proposal directory warning" finding))
+    (if literal-source
+      (str (literal-html (book-check/source-lines literal-source)) "\n" code)
+      (render-directory directory page code))))
+
+(defn- optional-prior [args]
+  (try
+    (book-proposal/prior-options args)
+    (catch clojure.lang.ExceptionInfo error
+      (*record-render-finding* "prior comparison unavailable" (ex-message error))
+      nil)))
+
+(defn- page-code [path]
+  (try
+    (read-text path)
+    (catch java.io.IOException error
+      (*record-render-finding* "page style unavailable" (ex-message error))
+      "")))
+
+(defn- publish! [src-path out-path code-path args]
+  (let [findings (volatile! [])
+        directory? (fs/directory? src-path)
+        html (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
+                       *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])]
+               (let [prior (optional-prior args)
+                     code (page-code code-path)]
+                 (if directory?
+                   (build-directory src-path book-proposal/repository-root prior code)
+                   (do (when prior
+                         (*record-render-finding* "prior comparison unavailable"
+                                                  "prior-proposal-requires-proposal-directory"))
+                       (build (read-text src-path) code)))))]
+    (spit out-path html :encoding "UTF-8")
+    (doseq [[context finding] @findings] (report-finding! context finding))
+    (report-check! "built page check" #(book-check/check-built-page html))
+    (when directory?
+      (report-check! "proposal directory check" #(book-proposal/check-directory src-path book-proposal/repository-root)))))
 
 (defn -main [& args]
   (let [args (vec args)]
@@ -2803,33 +2835,20 @@
                       (str (fs/path script-dir "book-code.html")))
           fi (.indexOf args "--figures")
           ei (.indexOf args "--ethos-zero")
-          ri (.indexOf args "--ethos-zero-real")
-          ethos-findings (volatile! [])]
+          ri (.indexOf args "--ethos-zero-real")]
       (binding [*source-path* src-path
-                *record-ethos-finding* #(vswap! ethos-findings conj %)
                 *figures-dir* (when (>= fi 0) (get args (inc fi)))
                 *ethos-zero* (if (>= ei 0) (get args (inc ei)) configured-ethos-zero)
                 *ethos-zero-real* (if (>= ri 0) (get args (inc ri)) configured-ethos-zero)]
-        (try (let [prior (book-proposal/prior-options (drop 2 args))
-                   _ (when (and prior (not (fs/directory? src-path)))
-                       (book-proposal/refuse "prior-proposal-requires-proposal-directory"))
-                   code (read-text code-path)
-                   directory? (fs/directory? src-path)]
-               (if directory?
-                 (do (check-directory! src-path)
-                     (spit out-path (build-directory src-path book-proposal/repository-root prior code)
-                           :encoding "UTF-8"))
-                 (publish-file! (read-text src-path) out-path code))
-               (doseq [finding @ethos-findings]
-                 (report-finding! "Ethos check warning" finding)))
-             (catch clojure.lang.ExceptionInfo e
-               (binding [*out* *err*] (println (str "book-build: " (ex-message e))))
-               (book-check/notify-refusal! "book-build" src-path (ex-message e))
-               (System/exit 1))
-             (catch java.io.IOException e
-               (binding [*out* *err*] (println (str "book-build: " (ex-message e))))
-               (book-check/notify-refusal! "book-build" src-path (ex-message e))
-               (System/exit 1)))))))
+        (try
+          (publish! src-path out-path code-path (drop 2 args))
+          (catch clojure.lang.ExceptionInfo error
+            (report-finding! "could not build" (ex-message error))
+            (System/exit 1))
+          (catch java.io.IOException error
+            (report-finding! "could not build" (ex-message error))
+            (System/exit 1)))))))
+
 
 (when (= *file* (System/getProperty "babashka.file"))
   (apply -main *command-line-args*))

@@ -40,7 +40,7 @@
     root))
 
 (defn- page [source]
-  (binding [book-build/*ethos-check* (constantly nil)] (book-build/build source "")))
+  (binding [book-build/*ethos-check* (constantly nil)] (book-build/render-edit source "")))
 
 (def module-a
   (str "---\ndescription: The first module.\ndependencies: []\n---\n\n"

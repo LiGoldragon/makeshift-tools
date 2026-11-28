@@ -101,7 +101,8 @@
   "Read the manifest and its entries. Authored snapshots before Drawer are undrawn."
   [text]
   (let [[forms rest-tokens] (read-forms (tokens text))
-        [tag name inside] (first forms)]
+        form (first forms)
+        [tag name inside] (when (vector? form) form)]
     (when-not (and (= 1 (count forms)) (nil? rest-tokens) (= [:variant "Manifest"] [tag name]))
       (refuse "Manifest: one Manifest.{ ... } datom is expected."))
     (let [[title kind creator drawer-option entry-group]
@@ -117,10 +118,11 @@
       (when-not (or (= "None" drawer-option) (some #{drawer} book-check/subtitle-models))
         (refuse "Manifest: Drawer must be None or Some followed by a model, as in Some.Sonnet."))
       (cond-> {:title title :kind kind :creator creator
-       :entries (vec (for [[_ state-name fields] entries
-                           :let [state (some (fn [[state name]] (when (= name state-name) state)) state-names)
-                                 [repository path revision] fields]]
-                       (do (when-not (and state (string? repository) (string? path)
+       :entries (vec (for [form entries
+                           :let [[tag state-name fields] (when (vector? form) form)
+                                 state (some (fn [[state name]] (when (= name state-name) state)) state-names)
+                                 [repository path revision] (when (vector? fields) fields)]]
+                       (do (when-not (and (= :variant tag) state (string? repository) (string? path)
                                           (= (if (= state :new) 2 3) (count fields)))
                              (refuse (str "Manifest: an entry is Changed.{ «repository» «path» «revision» }, "
                                           "New.{ «repository» «path» } or Removed.{ «repository» «path» «revision» }.")))
@@ -130,10 +132,19 @@
 
 (defn manifest-path [directory] (str (fs/path directory manifest-file)))
 
+(defn- proposal-file [directory file unavailable]
+  (let [root (fs/real-path directory)
+        resolved (try (fs/real-path file) (catch java.io.IOException _ nil))]
+    (when-not (and resolved (fs/starts-with? resolved root) (fs/regular-file? resolved))
+      (refuse (str unavailable file)))
+    resolved))
+
+(defn- directory-manifest-text [directory]
+  (let [path (proposal-file directory (manifest-path directory) "No readable manifest at ")]
+    (slurp (str path) :encoding "UTF-8")))
+
 (defn read-directory-manifest [directory]
-  (let [path (manifest-path directory)]
-    (when-not (fs/exists? path) (refuse (str "No manifest at " path)))
-    (read-manifest (slurp path :encoding "UTF-8"))))
+  (read-manifest (directory-manifest-text directory)))
 
 (defn- write-directory-manifest! [directory manifest]
   (spit (manifest-path directory) (manifest-text manifest) :encoding "UTF-8"))
@@ -639,7 +650,7 @@
   "The lines of one module's view: its heading, its description, and its body whole with
   every change standing in its place."
   [modules index m state next-number!]
-  (let [{:keys [entry ops fences new? revised-new? old-description new-description old-front new-front]} (modules m)
+  (let [{:keys [entry ops fences new? revised-new? uncompared? old-description new-description new-front front-ops]} (modules m)
         whole-addition? (and new? (not revised-new?))
         move-at (index m)
         heading (str "## " (book-check/module-location-text entry) (cond revised-new? ", a revised new file" new? ", a new file"))
@@ -656,9 +667,11 @@
                        (some-> (first (filter #(front-key? "dependencies" %) new-front))
                                (str/replace-first #"^dependencies:\s*" "")
                                (as-> value (container "dependencies" [(str "+ " value)]))))
-        front (when (and (not whole-addition?) (not= old-front new-front))
+        front (cond
+                uncompared? (when (seq new-front) (concat ["```yaml"] new-front ["```"]))
+                (seq front-ops)
                 (concat [(proposal-head (next-number!) entry) "" "```yaml"]
-                        (region-render (diff-ops old-front new-front))
+                        (region-render front-ops)
                         ["```"]))
         regions (if whole-addition?
                   (if (seq ops) [[0 (dec (count ops))]] [])
@@ -667,7 +680,8 @@
                  (into (when description (concat description [""])))
                  (into (when dependencies (concat dependencies [""])))
                  (into (when front (concat front [""]))))
-        tail-after-head? (boolean (or (and (not whole-addition?) (not= old-description new-description)) front))
+        tail-after-head? (boolean (and (not uncompared?)
+                                       (or (and (not whole-addition?) (not= old-description new-description)) front)))
         emit-segment (fn [out segment]
                        (if (some #(not (str/blank? (:text %))) segment)
                          (let [lines (region-render segment)]
@@ -770,78 +784,154 @@
     {:directory directory
      :text (slurp (str (snapshot-file directory (copy-path directory old))) :encoding "UTF-8")}))
 
+(defn- projection-value
+  "Read or interpret one part of a projection. The authoring projection needs
+  every part; publication records unavailable parts and can carry on without them."
+  [record-finding! read-part]
+  (if record-finding!
+    (try
+      (read-part)
+      (catch clojure.lang.ExceptionInfo problem
+        (record-finding! (ex-message problem))
+        nil)
+      (catch java.io.IOException problem
+        (record-finding! (ex-message problem))
+        nil))
+    (read-part)))
+
+(defn- proposal-copy-file [directory entry]
+  (proposal-file directory (copy-path directory entry) "proposal-copy-unavailable: "))
+
+(defn- copy-text [directory entry]
+  (slurp (str (proposal-copy-file directory entry)) :encoding "UTF-8"))
+
 (defn- compare-kept-images
   "A reused image reference is context only when its snapshots give it the same bytes."
-  [directory previous-directory ops]
+  [directory previous-directory record-finding! ops]
   (mapcat (fn [{:keys [sign text] :as op}]
             (let [figure (when (= :keep sign) (book-check/data-figure-line text))]
               (if (book-check/png-figure? figure)
-                (let [old (book-check/read-proposal-png previous-directory figure)
-                      new (book-check/read-proposal-png directory figure)]
+                (if-let [[old new] (projection-value record-finding!
+                                                    #(vector (book-check/read-proposal-png previous-directory figure)
+                                                             (book-check/read-proposal-png directory figure)))]
                   (if (java.util.Arrays/equals ^bytes old ^bytes new)
                     [(assoc op :image-bytes new)]
                     [(assoc op :sign :del :image-bytes old)
-                     (assoc op :sign :add :image-bytes new)]))
+                     (assoc op :sign :add :image-bytes new)])
+                  [(assoc op :image-unavailable? true)])
                 [op])))
           ops))
 
-(defn- module-images [directory previous kind {:keys [entry new? ops fences old-description new-description old-front new-front]} moves]
+(defn- module-images
+  [directory previous kind {:keys [entry new? ops fences old-description new-description old-front new-front]}
+   moves record-finding!]
   (when (str/ends-with? (:path entry) ".md")
     (let [location (book-check/module-location-text entry)
           planned-reference? (if previous book-check/image-reference? book-check/proposal-image-reference?)
-          refuse (fn [text] (refuse (str "proposal-image-placement-unsupported: " location ": " text)))]
+          unsupported! (fn [text] (refuse (str "proposal-image-placement-unsupported: " location ": " text)))]
       (doseq [line (concat old-front new-front [old-description new-description])
               :when (and line (planned-reference? line))]
-        (refuse line))
-      (for [[position {:keys [text sign b c image-bytes]}] (map-indexed vector ops)
-            :when (planned-reference? text)
-            :let [figure (book-check/data-figure-line text)]]
-        (do
-          (when-not (and (= "Proposal" kind)
-                         (case sign
-                           :add true
-                           :del (or previous (= :changed (:state entry)))
-                           :keep (boolean previous))
-                         (empty? (fences position))
-                         (not (contains? moves position)) figure)
-            (refuse text))
-          (assoc figure :heading (book-check/module-display-name entry)
-                 :bytes (or image-bytes (book-check/read-proposal-png
-                                                  (if (and previous (= :del sign)) previous directory) figure))
-                 :module location
-                 :new-module? new? :revised-new? (boolean previous) :sign sign :body-line (inc (if (= :del sign) b c)) :text text))))))
+        (projection-value record-finding! #(unsupported! line)))
+      (keep (fn [[position {:keys [text sign b c image-bytes image-unavailable?]}]]
+              (when (and (not image-unavailable?) (planned-reference? text))
+                (projection-value
+                 record-finding!
+                 (fn []
+                   (let [figure (book-check/data-figure-line text)]
+                     (when-not (and (= "Proposal" kind)
+                                    (case sign
+                                      :add true
+                                      :del (or previous (= :changed (:state entry)))
+                                      :keep (boolean previous))
+                                    (empty? (fences position))
+                                    (not (contains? moves position)) figure)
+                       (unsupported! text))
+                     (assoc figure :heading (book-check/module-display-name entry)
+                            :bytes (or image-bytes (book-check/read-proposal-png
+                                                     (if (and previous (= :del sign)) previous directory) figure))
+                            :module location
+                            :new-module? new? :revised-new? (boolean previous) :sign sign
+                            :body-line (inc (if (= :del sign) b c)) :text text))))))
+            (map-indexed vector ops)))))
+
+(defn- comparison-text [root {:keys [state repository path revision]} previous]
+  (cond
+    previous (:text previous)
+    (= state :new) nil
+    :else
+    (do
+      (when-not (and (string? revision) (re-matches #"[a-f0-9]{40}" revision))
+        (refuse (str "proposal-revision-invalid: " repository " › " path ": " revision)))
+      (or (text-at root repository revision path)
+          (refuse (str repository " › " path " stands nowhere at revision " revision "."))))))
+
+(defn- standing-module [entry text]
+  (when text
+    ;; The source is available, but the requested comparison is not. An
+    ;; unchanged comparison preserves it without marking additions/removals.
+    (assoc (prepare-module entry text text identity) :new? false :uncompared? true)))
+
+(defn- projected-module
+  [directory root prior previous {:keys [state repository path] :as entry} record-finding!]
+  (when (projection-value record-finding!
+                          #(if (book-check/valid-location? repository path)
+                             true
+                             (refuse (str "module-location-invalid: " (book-check/module-location-text entry)))))
+    (let [base (projection-value record-finding! #(comparison-text root entry previous))
+          copy (when-not (= state :removed)
+                 (projection-value record-finding! #(copy-text directory entry)))
+          comparable? (case state
+                        :changed (and base copy)
+                        :removed (some? base)
+                        :new (and copy (or (not prior) previous)))
+          compare-ops (if previous (partial compare-kept-images directory (:directory previous) record-finding!) identity)]
+      (or (when comparable?
+            (projection-value
+             record-finding!
+             (fn []
+               (let [{:keys [new? old-front new-front] :as module} (prepare-module entry base copy compare-ops)]
+                 (cond-> (assoc module :revised-new? (boolean previous))
+                   (and (or (not new?) previous) (not= old-front new-front))
+                   (assoc :front-ops (diff-ops old-front new-front)))))))
+          (standing-module entry (or copy base))))))
+
+(defn- project-directory
+  [directory root prior record-finding! {:keys [title kind creator drawer entries] :as manifest}]
+  (let [previous (when prior (projection-value record-finding! #(revised-module manifest prior)))
+        state (if (= kind "Review") "landed" "proposed")
+        counter (atom 0)
+        next-number! #(swap! counter inc)
+        modules (into [] (keep #(projected-module directory root prior previous % record-finding!)) entries)
+        moves (numbered-moves modules next-number!)
+        index (move-index modules moves)]
+    {:manifest manifest
+     :whole-module-replacement? (boolean (some :whole-module-replacement? modules))
+     :source (str "Presentation.{ " title " " kind " }\n\n# " title "\n\n" (book-check/presentation-signature creator drawer) "\n\n"
+                  (str/join "\n" (mapcat #(concat (module-view modules index % state next-number!) [""])
+                                         (range (count modules)))))
+     :images (into [] (map-indexed #(assoc %2 :slot (str %1)))
+                   (mapcat #(module-images directory (:directory previous) kind %1 %2 record-finding!)
+                           modules index))}))
 
 (defn directory-page
   "Project module copies to book source and the PNGs the comparison places in it."
   ([directory root] (directory-page directory root nil))
   ([directory root prior]
-   (let [{:keys [title kind creator drawer entries] :as manifest} (read-directory-manifest directory)
-         previous (when prior (revised-module manifest prior))
-         state (if (= kind "Review") "landed" "proposed")
-         counter (atom 0)
-         next-number! #(swap! counter inc)
-         modules (mapv (fn [{:keys [state repository path revision] :as entry}]
-                         (let [comparison-text (cond
-                                                 previous (:text previous)
-                                                 revision (or (text-at root repository revision path)
-                                                              (refuse (str repository " › " path
-                                                                           " stands nowhere at revision " revision "."))))
-                               copy (when-not (= state :removed)
-                                      (slurp (copy-path directory entry) :encoding "UTF-8"))
-                               compare-ops (if previous
-                                             (partial compare-kept-images directory (:directory previous))
-                                             identity)]
-                           (assoc (prepare-module entry comparison-text copy compare-ops)
-                                  :revised-new? (boolean previous))))
-                       entries)
-         moves (numbered-moves modules next-number!)
-         index (move-index modules moves)]
-     {:manifest manifest
-      :source (str "Presentation.{ " title " " kind " }\n\n# " title "\n\n" (book-check/presentation-signature creator drawer) "\n\n"
-                   (str/join "\n" (mapcat #(concat (module-view modules index % state next-number!) [""])
-                                           (range (count modules)))))
-      :images (into [] (map-indexed #(assoc %2 :slot (str %1)))
-                    (mapcat #(module-images directory (:directory previous) kind %1 %2) modules index))})))
+   (project-directory directory root prior nil (read-directory-manifest directory))))
+
+(defn publication-page
+  "Project readable module copies to book source. Missing evidence is reported,
+  without inventing a comparison or embedding any unverified asset."
+  ([directory root] (publication-page directory root nil))
+  ([directory root prior]
+   (let [source (directory-manifest-text directory)
+         findings (volatile! [])
+         record-finding! #(vswap! findings conj %)
+         manifest (projection-value record-finding! #(read-manifest source))
+         page (if manifest
+                (project-directory directory root prior record-finding! manifest)
+                {:literal-source source})]
+     (assoc page :findings @findings))))
 
 (defn directory-source
   "The book source a proposal directory shows."
@@ -849,7 +939,7 @@
   ([directory root prior] (:source (directory-page directory root prior))))
 
 (defn check-directory
-  "The structural faults that prevent a proposal directory from being built for publication."
+  "Report structural and editorial findings in a proposal directory."
   [directory root]
   (try
     (let [{:keys [title drawer entries]} (read-directory-manifest directory)
@@ -860,15 +950,18 @@
                   (for [[a b] (map vector entries (rest entries)) :when (same-module? a b)]
                     {:reason "module-repeated" :module (book-check/module-location-text a)})
                   (for [{:keys [state repository path revision] :as entry} entries
+                        :let [valid-location? (book-check/valid-location? repository path)
+                              copy (when (and valid-location? (not= state :removed))
+                                     (projection-value (constantly nil) #(proposal-copy-file directory entry)))]
                         fault (concat
-                               (when-not (book-check/valid-location? repository path) [{:reason "module-location-invalid"}])
-                               (when (and (not= state :removed) (not (fs/exists? (copy-path directory entry))))
+                               (when-not valid-location? [{:reason "module-location-invalid"}])
+                               (when (and valid-location? (not= state :removed) (not copy))
                                  [{:reason "copy-missing"}])
-                               (when (and (= state :new) (fs/exists? (copy-path directory entry))
-                                          (str/blank? (slurp (copy-path directory entry))))
+                               (when (and (= state :new) copy (str/blank? (slurp (str copy) :encoding "UTF-8")))
                                  [{:reason "new-module-empty"}])
-                               (when (and revision (not (re-matches #"[a-f0-9]{40}" revision)))
+                               (when (and revision (not (and (string? revision) (re-matches #"[a-f0-9]{40}" revision))))
                                  [{:reason "revision-invalid"}]))]
                     (assoc fault :module (book-check/module-location-text entry))))]
       (vec faults))
-    (catch clojure.lang.ExceptionInfo e [{:reason "manifest-invalid" :detail (ex-message e)}])))
+    (catch clojure.lang.ExceptionInfo e [{:reason "manifest-invalid" :detail (ex-message e)}])
+    (catch java.io.IOException e [{:reason "manifest-invalid" :detail (ex-message e)}])))

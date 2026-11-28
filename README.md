@@ -71,9 +71,10 @@ Manifest.{ «Panel.1» Proposal Opus Some.Sonnet
 
 `source` prints `Created by Opus. Drawn by Sonnet.` for this manifest. An undrawn
 manifest has `None` and produces a draft signed by its creator alone. Figure extraction
-works on that draft; a publication build and check require the drawing model.
+works on that draft. The checker reports a missing drawing model; the builder
+still writes the page with the creator's signature.
 
-A refusal tells a flow: when `book-build` or `book-check` refuses, it sends
+A refusal tells a flow: when `book-check` refuses, it sends
 `Soft.Notice.«<tool> refused <path>: <refusal>»` through `flow` before it exits non-zero. The
 address is one datom in `$XDG_CONFIG_HOME/book-tools/refusal-notice.datom` (or the file
 `BOOK_NOTICE_CONFIGURATION` names): an address such as `{ Psyche core Opus }`, or `Off`. With no
@@ -115,11 +116,26 @@ It reads `book-code.html` (page code), `book-grammars.json` and
 
     bb book-build.clj SOURCE.md OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF]
 
-A Markdown file without a numbered legacy proposal heading or a module-view
-heading is rendered as a page, not as a change sheet. Its headings, tables,
-lists, front matter and code fences remain content. The builder writes the HTML
-before reporting source findings on stderr, including findings from the legacy
-proposal checker. Run `book-check SOURCE.md` separately for the strict check.
+A Markdown file declares its page type in its leading front matter:
+
+```markdown
+---
+type: NewModule
+---
+```
+
+`Plain` renders Markdown as authored and is the default when there is no
+type. `NewModule` renders the whole module as Markdown. `ModuleEdit` renders
+changes with their marks; numbered proposal headings are optional. A heading
+or a code example does not select the page type. An unknown type is reported
+and rendered as Plain.
+
+Explicit author-only notes stay in the source. Legacy markup that cannot be
+rendered as a change, and figures and images that cannot be drawn, keep their
+readable source. Proposal directories still work as inputs: when a module
+cannot be compared, its readable text retains no change marks. The builder
+writes the HTML before reporting findings on stderr. Run `book-check`
+separately for the editorial checks on the legacy proposal form.
 
 Book builds use the pinned Ethos Zero validator. A rejected fence retains its
 source and highlighting; the rejection (or validator failure) is reported on
@@ -131,7 +147,7 @@ n-th figure is `fig-n.svg` in the `--figures` directory. Every Mermaid fence
 takes the next number, wherever it sits: a proposal, a move, or
 a module view's unchanged text. Added, removed and unchanged fences are drawn under their own margins. A Mermaid fence without its
 file is shown as source with a warning. A `fig-n.svg` numbered past the
-last figure is reported; in an ordinary Markdown page it does not stop publication.
+last figure is reported without stopping publication.
 
 A standalone Markdown image line, such as `![](heat-map.svg)`, embeds an SVG
 data figure from beside the source or from inside a proposal directory. Prefix
