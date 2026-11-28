@@ -275,7 +275,7 @@
 
 (deftest cli-renders-what-it-is-given
   (let [dir (fs/create-temp-dir)
-        source (str "---\ntype: ModuleEdit\n---\n\n### Proposal 1: Figures · repo › book.md\n\n+ Added.\n\n" sketch-md)
+        source (str "Presentation.{ Figures.1 Proposal }\n\n### Proposal 1: Figures · repo › book.md\n\n+ Added.\n\n" sketch-md)
         src (str (fs/path dir "b.md")) out (str (fs/path dir "b.html"))
         bb #(apply clojure.java.shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) %&)]
     (try (spit src source)

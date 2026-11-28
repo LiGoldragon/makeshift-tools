@@ -272,7 +272,7 @@
   (fs/with-temp-dir [directory {}]
     (let [file (fs/path directory "book.md")
           out (fs/path directory "book.html")]
-      (write-text! file (str "---\ntype: ModuleEdit\n---\n\n# Drawn figures\n\n## psyche-belief › " module-path ", a new file\n\n"
+      (write-text! file (str "Presentation.{ «Drawn figures» Proposal }\n\n# Drawn figures\n\n## psyche-belief › " module-path ", a new file\n\n"
                              "::: description\n+ Figures as drawn.\n:::\n\n+ ![Picture](figure.png)\n"))
       (write-png! directory "figure.png" first-png)
       (let [results [(cli "book-check" file) (cli "book-build" file out)]]

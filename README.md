@@ -124,13 +124,26 @@ type: NewModule
 ---
 ```
 
-`Plain` renders Markdown as authored. `NewModule` renders the whole module as
-Markdown. `ModuleEdit` renders changes with their marks; numbered proposal
-headings are optional. An existing source that opens with a `Presentation`
-proposal or review declaration keeps its change-sheet rendering when no
-front-matter type is supplied. Other undeclared sources are Plain: a heading or
-code example does not select the page type. An unknown type is reported and
-rendered as Plain.
+Front matter is shown field by field, with the description in its own box.
+`Plain` renders Markdown as authored. `NewModule` shows the whole new module
+under addition marks. For `ModuleEdit`, pass the whole proposed Markdown file
+as the source and the whole landed file as `--landed-module LANDED.md`. The
+builder compares the files and shows unchanged content once, with additions
+and removals in place. If it cannot compare, it shows the proposed Markdown
+and reports the problem.
+
+An invocation can supply the context of an untyped source without changing the
+file: `--new-module TYPE:TOPIC:VERSION` selects NewModule and supplies its
+identity; `--landed-module LANDED.md` selects ModuleEdit, and
+`--module TYPE:TOPIC:VERSION` optionally supplies its identity. In a NewModule
+page, an initial fenced YAML front-matter excerpt (after the title, if any)
+can be shown as the module's front matter. `--creator MODEL` and
+`--drawer MODEL` supply the presentation credits without editing Markdown.
+
+For existing books, an untyped source that opens with a legacy `Presentation`
+proposal or review declaration keeps its change-sheet rendering, unless the
+invocation supplies a new-module or landed-module context. Other untyped
+sources are Plain. An unknown explicit type is reported and rendered as Plain.
 
 Explicit author-only notes stay in the source. Legacy markup that cannot be
 rendered as a change, and figures and images that cannot be drawn, keep their

@@ -418,7 +418,7 @@
 
 (defn- front-key? [key line] (str/starts-with? line (str key ":")))
 
-(defn- diff-ops
+(defn diff-ops
   "The lines of two line vectors as ops {:sign :keep|:del|:add :text :b base-index :c copy-index}."
   [base copy]
   (if (= base copy)

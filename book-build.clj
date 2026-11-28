@@ -44,6 +44,7 @@
 (ns book-build
   (:require [clojure.string :as str]
             [clojure.edn]
+            [clj-yaml.core :as yaml]
             [babashka.fs :as fs]))
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
@@ -749,6 +750,8 @@
           n (count content)
           rule? #(= "---" (rstrip (content %)))
           page? (= :page mode)
+          block (fn [start end kind body]
+                  (with-meta [kind body] {:lines (subvec content start (min end n))}))
           separator? #(and page? (rule? %))
           bullet? #(re-find (if page? #"^(?:[-*+] |\d+\. )" bullet-re) %)
           stop? (fn [j] (let [l (content j)]
@@ -762,20 +765,20 @@
               (and (not page?) (zero? i) (rule? i)
                    (some #(rule? %) (range 1 n)))
               (let [j (first (filter #(rule? %) (range 1 n)))]
-                (recur (inc j) (conj bodies [:fm (subvec content (inc i) j)])))
+                (recur (inc j) (conj bodies (block i (inc j) :fm (subvec content (inc i) j)))))
 
               (re-find #"^#{1,6} " l)
-              (recur (inc i) (conj bodies [:heading l]))
+              (recur (inc i) (conj bodies (block i (inc i) :heading l)))
 
               (separator? i)
-              (recur (inc i) (conj bodies [:rule nil]))
+              (recur (inc i) (conj bodies (block i (inc i) :rule nil)))
 
               (markdown-fence l)
               (let [{:keys [language] :as fence} (markdown-fence l)
                     j (loop [j (inc i)]
                         (if (and (< j n) (not (markdown-fence-close? fence (content j))))
                           (recur (inc j)) j))]
-                (recur (inc j) (conj bodies [:code [language (subvec content (inc i) j)]])))
+                (recur (inc j) (conj bodies (block i (inc j) :code [language (subvec content (inc i) j)]))))
 
               (bullet? l)
               (let [j (loop [j (inc i)]
@@ -788,16 +791,16 @@
                                       (conj items [(strip bullet) (subs x (count bullet))])
                                       (update-in items [(dec (count items)) 1] str " " (strip x))))
                                   [] (subvec content i j))]
-                (recur j (conj bodies [:list items])))
+                (recur j (conj bodies (block i j :list items))))
 
               (table-at? content i)
               (let [j (table-end content i)]
-                (recur j (conj bodies [:table (subvec content i j)])))
+                (recur j (conj bodies (block i j :table (subvec content i j)))))
 
               :else
               (let [j (loop [j (inc i)]
                         (if (and (< j n) (not (stop? j))) (recur (inc j)) j))]
-                (recur j (conj bodies [:p (join-lines (subvec content i j))]))))))))))
+                (recur j (conj bodies (block i j :p (join-lines (subvec content i j)))))))))))))
 
 (defn tokens
   "Words (letters, digits, _ and -), single punctuation marks, whitespace
@@ -890,13 +893,8 @@
   [old new]
   (replacement-html (str "<p>" (marked old new inline) "</p>")))
 
-(defn description-html
-  "A module's description, as a labelled block of its own: as it stands, its
-  text; replaced, one passage with changed words marked inline; new, its text
-  under the green addition margin."
-  [lines]
-  (let [{:keys [current added signed]} (book-check/description-sides (vec lines))
-        p #(str "<p>" % "</p>")
+(defn- description-box [{:keys [current added signed]}]
+  (let [p #(str "<p>" % "</p>")
         side #(str "<div class=\"" %1 "\">" (p %2) "</div>")]
     (str "<section class=\"description\"><div class=\"description-label\">Description</div>"
          (if-not signed
@@ -908,6 +906,17 @@
                 "</div>"))
          "</section>")))
 
+(defn description-html
+  "Render the description in its own box."
+  [lines]
+  (description-box (book-check/description-sides (vec lines))))
+
+(defn- front-matter-card [rows]
+  (str "<div class=\"fm\"><div class=\"fm-label\">Front matter</div><dl>" (apply str rows) "</dl></div>"))
+
+(defn- front-matter-row [field value-html]
+  (str "<dt>" (esc (str/capitalize (str/replace field "-" " "))) "</dt><dd>" value-html "</dd>"))
+
 (defn- fm-card
   "Front matter lines as a small labelled card: no YAML syntax, one term per key."
   [lines]
@@ -916,12 +925,12 @@
                   (cond (= "[]" v) "none"
                         (and (str/starts-with? v "[") (str/ends-with? v "]"))
                         (str/join ", " (map strip (str/split (subs v 1 (dec (count v))) #",")))
-                        :else v)))
-        rows (for [l lines :when (not (blank? l))]
-               (if-let [m (re-find #"^([A-Za-z][\w-]*):\s*(.*)$" l)]
-                 (str "<dt>" (esc (str/capitalize (str/replace (m 1) "-" " "))) "</dt><dd>" (inline (value (m 2))) "</dd>")
-                 (str "<dd>" (inline l) "</dd>")))]
-    (str "<div class=\"fm\"><div class=\"fm-label\">Front matter</div><dl>" (apply str rows) "</dl></div>")))
+                        :else v)))]
+    (front-matter-card
+     (for [l lines :when (not (blank? l))]
+       (if-let [m (re-find #"^([A-Za-z][\w-]*):\s*(.*)$" l)]
+         (front-matter-row (m 1) (inline (value (m 2))))
+         (str "<dd>" (inline l) "</dd>"))))))
 
 (defn- heading-html [l fmt]
   (let [[_ hashes t] (re-find #"^(#{1,6}) (.*)$" l)
@@ -1107,14 +1116,9 @@
                                 (when (pos? b) (str "<ins>" (highlighted-slice new-html n (+ n b)) "</ins>")))))))
       (str/join out))))
 
-(defn signed-code-html
-  "A code fence written as a change; nil when no line is signed. Wholly added
-  or wholly removed, it is one fence with a green or red margin. Otherwise the
-  module as it stands and as proposed are each highlighted whole, then the
-  replaced lines print once, with token marks on their syntax highlights."
-  [lang lines]
-  (let [items (mapv code-sign lines)
-        lang (if (= lang "") (or (guess-code-language (mapv second items)) "text") lang)
+(defn- code-diff-html
+  [lang items]
+  (let [lang (if (= lang "") (or (guess-code-language (mapv second items)) "text") lang)
         kinds (set (map first (remove #(and (= :ctx (first %)) (blank? (second %))) items)))]
     (cond
       (not (or (kinds :add) (kinds :del))) nil
@@ -1137,6 +1141,14 @@
                      (recur more (inc o) (inc n) (conj out (str "<span class=\"ln\">" (new-h n) "\n</span>")))))]
         (str "<pre class=\"code-diff\"><code class=\"language-" (esc-attr (code-class lang)) "\">"
              (apply str rows) "</code></pre>")))))
+
+(defn signed-code-html
+  "A code fence written as a change; nil when no line is signed. Wholly added
+  or wholly removed, it is one fence with a green or red margin. Otherwise the
+  module as it stands and as proposed are each highlighted whole, then the
+  replaced lines print once, with token marks on their syntax highlights."
+  [lang lines]
+  (code-diff-html lang (mapv code-sign lines)))
 
 ;; Markdown is never shown in a code block: a fence labelled markdown or md, and
 ;; the markdown fence a module view of a .md module is written in, render as text.
@@ -1806,12 +1818,15 @@
   [location]
   (str "module-" (str/replace (str/lower-case location) #"[^a-z0-9]+" "-")))
 
+(defn- module-sheet [identity anchor]
+  (str "<article class=\"module diff\"><header" (when anchor (str " id=\"" anchor "\"")) ">"
+       "<h2 class=\"target\"><code style=\"font-size:.95rem\">"
+       (esc identity) "</code></h2></header>"))
+
 (defn module-header
   "Open the whole-module sheet under its typed identity, with an anchor when linked."
   [view anchor]
-  (str "<article class=\"module diff\"><header" (when anchor (str " id=\"" anchor "\"")) ">"
-       "<h2 class=\"target\"><code style=\"font-size:.95rem\">"
-       (esc (book-check/module-display-name view)) "</code></h2></header>"))
+  (module-sheet (book-check/module-display-name view) anchor))
 
 ;; ------------------------------------------------------------- ethos check
 ;;
@@ -2201,6 +2216,7 @@
              1 (or type "Plain")
              "Plain")
      :front-matter front-matter
+     :declared-type? (boolean (seq declarations))
      :edit-presentation edit-presentation
      :body body}))
 
@@ -2223,40 +2239,174 @@
   (or (when-let [figure (book-check/data-figure-line text)] (source-image-html figure))
       (body-html [:p text])))
 
-(defn- markdown-page [lines code]
+(defn- markdown-blocks [lines]
+  (vec (mapcat #(split-chunk % :page) (markdown-chunks lines))))
+
+(defn- yaml-fields [lines]
+  (when lines
+    (try
+      (let [fields (yaml/parse-string (str/join "\n" (butlast (rest lines))) :keywords false)]
+        (cond
+          (nil? fields) {}
+          (and (map? fields) (every? string? (keys fields))) fields
+          :else (throw (ex-info "expected a mapping with named fields" {}))))
+      (catch Exception error
+        (*record-render-finding* "front matter rendered as source" (ex-message error))
+        nil))))
+
+(defn- yaml-excerpt [[kind [language lines]]]
+  (when (and (= kind :code) (#{"yaml" "yml" ""} language)
+             (<= 2 (count lines)) (= "---" (first lines)) (= "---" (last lines)))
+    lines))
+
+(defn- field-value [value]
+  (cond
+    (nil? value) "null"
+    (map? value) (str/join "; " (map (fn [[k v]] (str k ": " (field-value v))) value))
+    (coll? value) (if (seq value) (str/join ", " (map field-value value)) "none")
+    :else (str value)))
+
+(defn- front-matter-html [old new]
+  (let [value (fn [fields k] (when (contains? fields k) (field-value (get fields k))))
+        description (value new "description")
+        old-description (value old "description")
+        fields (remove #{"description"} (distinct (concat (keys new) (keys old))))
+        render (fn [k]
+                 (let [before (value old k)
+                       after (value new k)]
+                   (front-matter-row k (cond
+                                         (or (nil? old) (= before after)) (inline after)
+                                         (nil? before) (str "<ins>" (inline after) "</ins>")
+                                         (nil? after) (str "<del>" (inline before) "</del>")
+                                         :else (marked before after inline)))))]
+    (str (when (or description old-description)
+           (if (or (nil? old) (= description old-description))
+             (description-box {:current description})
+             (description-box {:current old-description :added description :signed true})))
+         (when (seq fields) (front-matter-card (map render fields))))))
+
+(defn- page-title-html [title]
+  (str "<h1 class=\"book-title\">" (inline title) "</h1>"))
+
+(defn- page-signature-html [signature]
+  (str "<p class=\"book-subtitle\">" (inline signature) "</p>"))
+
+(defn- margin [sign html]
+  (case sign
+    :add (str "<div class=\"diff\"><div class=\"add\">" html "</div></div>")
+    :del (str "<div class=\"diff\"><div class=\"del\">" html "</div></div>")
+    html))
+
+(defn- markdown-block-html [render-figure placement sign [kind body :as block]]
+  (case kind
+    :heading (margin sign (if (= placement :page)
+                           (let [[tag title] (markdown-heading body)]
+                             (str "<" tag ">" (inline title) "</" tag ">"))
+                           (heading-html body inline)))
+    :rule (margin sign "<hr>")
+    :code (let [[language lines] body
+                figure-form (cond
+                              (= "mermaid" language) :mermaid
+                              (and (= "figure" language)
+                                   (try (read-figure lines) (catch Exception _ nil))) :markdown)]
+            (cond
+              figure-form (let [html (render-figure lines figure-form)]
+                            (case sign
+                              :add (str "<div class=\"diff\">" (panel "+" [:fig html]) "</div>")
+                              :del (str "<div class=\"diff\">" (panel "-" [:fig html]) "</div>")
+                              html))
+              (and (= :module placement) (markdown-languages language))
+              (apply str (map #(markdown-block-html render-figure placement sign %) (markdown-blocks lines)))
+              :else (code-html (if (= "" language) "text" language) lines (case sign :add "+" :del "-" nil))))
+    :p (margin sign (markdown-paragraph body))
+    (margin sign (body-html block))))
+
+(defn- markdown-page [{:keys [body front-matter module-identity signature type]} code]
   (let [number (volatile! 0)
         render-figure (figure-renderer number)
-        bodies (->> lines markdown-chunks
-                    (mapcat #(split-chunk % :page))
-                    vec)
+        new? (= type "NewModule")
+        bodies (markdown-blocks body)
         title-index (first (keep-indexed (fn [i [kind line]]
                                           (when (and (= :heading kind) (str/starts-with? line "# ")) i))
                                         bodies))
         page-title (some->> title-index (get bodies) second markdown-heading second)
-        parts (concat
-               ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"]
-               (when page-title [(str "<title>" (esc page-title) "</title>")])
-               (map-indexed
-                (fn [i [kind body :as block]]
-                  (case kind
-                    :heading (let [[tag text] (markdown-heading body)]
-                               (if (= i title-index)
-                                 (str "<h1 class=\"book-title\">" (inline text) "</h1>")
-                                 (str "<" tag ">" (inline text) "</" tag ">")))
-                    :rule "<hr>"
-                    :code (let [[language lines] body]
-                            (cond
-                              (= "mermaid" language) (render-figure lines :mermaid)
-                              (and (= "figure" language) (try (read-figure lines) (catch Exception _ nil)))
-                              (render-figure lines :markdown)
-                              :else (code-html (if (= "" language) "text" language) lines)))
-                    :p (if (and title-index (= i (inc title-index)) (str/starts-with? body "Created by"))
-                         (str "<p class=\"book-subtitle\">" (inline body) "</p>")
-                         (markdown-paragraph body))
-                    (body-html block)))
-                bodies))
-        html (str (str/join "\n" parts) "\n" code)]
-    {:html html :numbered-figures @number}))
+        following-title (if title-index (inc title-index) 0)
+        [after-kind after-body] (get bodies following-title)
+        subtitle-index (when (and title-index (= :p after-kind) (str/starts-with? after-body "Created by"))
+                         following-title)
+        excerpt-index (if subtitle-index (inc subtitle-index) following-title)
+        excerpt (when (and new? (nil? front-matter)) (yaml-excerpt (get bodies excerpt-index)))
+        excerpt-fields (yaml-fields excerpt)
+        fields (or excerpt-fields (yaml-fields front-matter))
+        front-html (if fields
+                     (front-matter-html (when new? {}) fields)
+                     (when front-matter (code-html "text" front-matter)))
+        contents (keep-indexed
+                  (fn [i block]
+                    (when-not (or (= i title-index) (= i subtitle-index)
+                                  (and excerpt-fields (= i excerpt-index)))
+                      (markdown-block-html render-figure (if new? :module :page)
+                                           (if new? :add :keep) block)))
+                  bodies)
+        sheet? (and new? module-identity)
+        parts (concat ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"]
+                      (when page-title [(str "<title>" (esc page-title) "</title>") (page-title-html page-title)])
+                      (when-let [signature (or signature (when subtitle-index after-body))]
+                        [(page-signature-html signature)])
+                      (when sheet? [(module-sheet module-identity nil) "<section class=\"proposal in-place\">"])
+                      (when (seq front-html) [front-html])
+                      contents
+                      (when sheet? ["</section>" "</article>"]))
+        html (str (str/join "\n" (with-colour-key parts)) "\n" code)]
+    (report-unused-figures! @number)
+    html))
+
+(defn- compared-blocks [render-figure old proposed]
+  ;; Use the source lines as each block's identity, not its rendered HTML.
+  ;; A changed block remains structurally intact on both sides (in particular
+  ;; a diff can never cut a fence in the middle).
+  (let [spelling #(pr-str (:lines (meta %)))
+        ops (book-proposal/diff-ops (mapv spelling old) (mapv spelling proposed))
+        items (mapv (fn [{:keys [sign b c]}] [sign (if (= sign :del) (old b) (proposed c))]) ops)
+        render #(markdown-block-html render-figure :module %1 %2)
+        pair (fn [[[kind-a a :as before] [kind-b b :as after]]]
+               (or (when (= kind-a kind-b)
+                     (case kind-b
+                       :code (let [[old-lang old-lines] a [lang new-lines] b]
+                               (when (and (= old-lang lang) (not (#{"mermaid" "figure"} lang))
+                                          (not (markdown-languages lang)))
+                                 (code-diff-html lang
+                                                 (mapv (fn [{:keys [sign text]}]
+                                                         [(if (= :keep sign) :ctx sign) text])
+                                                       (book-proposal/diff-ops old-lines new-lines)))))
+                       :heading (when-let [heading (paired-body before after)]
+                                  (str "<div class=\"diff\">" (replacement-html heading) "</div>"))
+                       (paired-body before after)))
+                   (str (render :del before) "\n" (render :add after))))]
+    (mapv (fn [[sign block]]
+            (if (= sign :replace) (pair block) (render sign block)))
+          (paired-runs items :del :add))))
+
+(defn- module-comparison [{:keys [body front-matter landed module-identity signature]} code]
+  (let [number (volatile! 0)
+        render-figure (figure-renderer number)
+        old-front (:front-matter landed)
+        old-fields (yaml-fields old-front)
+        new-fields (yaml-fields front-matter)
+        front-html (if (and (or (nil? old-front) old-fields) (or (nil? front-matter) new-fields))
+                     (front-matter-html (or old-fields {}) (or new-fields {}))
+                     (str (when old-front (code-html "text" old-front "-"))
+                          (when front-matter (code-html "text" front-matter "+"))))
+        title (or module-identity "Module edit")
+        parts (concat ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                       (str "<title>" (esc title) "</title>") (page-title-html title)]
+                      (when signature [(page-signature-html signature)])
+                      ["<section class=\"proposal in-place\">"]
+                      (when (seq front-html) [front-html])
+                      (compared-blocks render-figure (markdown-blocks (:body landed)) (markdown-blocks body))
+                      ["</section>"])]
+    (report-unused-figures! @number)
+    (str (str/join "\n" (with-colour-key parts)) "\n" code)))
 
 (defn render-edit
   ([src code] (render-edit src code flush-para))
@@ -2763,33 +2913,49 @@
     (catch Exception e
       (report-finding! (str context " could not finish") (ex-message e)))))
 
-(defn- edit-paragraph [lines]
-  (if (and (seq lines) (some signed-line? lines) (every? change-line? lines))
-    [[:fence "text" (vec lines) :per-line]]
-    (flush-para lines)))
-
-(defn- render-prose-page [{:keys [body]} code]
-  (let [{:keys [html numbered-figures]} (markdown-page body code)]
-    (report-unused-figures! numbered-figures)
-    html))
-
-(defn- render-module-edit [{:keys [body edit-presentation]} code]
-  (render-edit (str/join "\n" body) code (if edit-presentation flush-para edit-paragraph)))
+(defn- render-module-edit [{:keys [body landed landed-read-failed?] :as page} code]
+  (cond
+    landed (try
+             (module-comparison page code)
+             (catch clojure.lang.ExceptionInfo error
+               (*record-render-finding* "landed module comparison unavailable" (ex-message error))
+               (markdown-page page code)))
+    (:legacy? page) (render-edit (str/join "\n" body) code flush-para)
+    :else (do (when-not landed-read-failed?
+                (*record-render-finding* "landed module unavailable"
+                                         "supply --landed-module to compare; showing the proposed Markdown"))
+              (markdown-page page code))))
 
 (def ^:private page-renderers
-  {"Plain" render-prose-page
-   "NewModule" render-prose-page
+  {"Plain" markdown-page
+   "NewModule" markdown-page
    "ModuleEdit" render-module-edit})
 
+(defn- module-identity [name]
+  (if-let [[_ kind topic version] (some->> (book-check/module-path name)
+                                          (re-matches book-check/context-module)
+                                          (re-matches #"([^/]+)/([^/]+)/([^/]+)\.md"))]
+    (str "{ " (str/capitalize kind) " " topic " " version " }")
+    (throw (ex-info (str "invalid module identity " (pr-str name)) {}))))
+
 (defn build
-  "Render a Markdown page according to its declared front-matter type."
-  [source code]
-  (let [{:keys [type front-matter body] :as page} (read-page-source source)
-        render (page-renderers type)
-        body (source-comment-lines (into (vec (repeat (count front-matter) "")) body))]
-    (str "<meta name=\"page-type\" content=\"" type "\">\n"
-         (when front-matter (str (code-html "text" front-matter) "\n"))
-         (render (assoc page :body body) code))))
+  "Render Markdown with its front matter, optionally comparing it to a landed module."
+  ([source code] (build source code {}))
+  ([source code {:keys [new-module module landed-source landed-read-failed? creator drawer]}]
+   (let [{:keys [type declared-type? edit-presentation] :as page} (read-page-source source)
+         mode (cond
+                declared-type? type
+                new-module "NewModule"
+                (or landed-source landed-read-failed?) "ModuleEdit"
+                :else type)
+         legacy? (and (not declared-type?) (not new-module) (not (or landed-source landed-read-failed?)) edit-presentation)
+         contents #(update % :body source-comment-lines)
+         page (cond-> (assoc (contents page) :type mode :legacy? legacy? :landed-read-failed? landed-read-failed?)
+                (or new-module module) (assoc :module-identity (module-identity (or new-module module)))
+                (and (= mode "ModuleEdit") landed-source) (assoc :landed (contents (read-page-source landed-source)))
+                creator (assoc :signature (book-check/presentation-signature creator drawer)))]
+     (str "<meta name=\"page-type\" content=\"" mode "\">\n"
+          ((page-renderers mode) page code)))))
 
 (defn- build-directory [directory root prior code]
   (let [{:keys [findings literal-source] :as page}
@@ -2814,6 +2980,26 @@
       (*record-render-finding* "page style unavailable" (ex-message error))
       "")))
 
+(defn- markdown-options [args]
+  (let [value (fn [option]
+                (let [[_ value] (drop-while #(not= option %) args)]
+                  (when (some #{option} args)
+                    (when (or (nil? value) (str/starts-with? value "--"))
+                      (throw (ex-info (str option " requires a value") {})))
+                    value)))
+        landed (value "--landed-module")
+        comparison (when landed
+                     (try {:landed-source (read-text landed)}
+                          (catch java.io.IOException error
+                            (*record-render-finding* "landed module could not be read"
+                                                     (str landed ": " (ex-message error)))
+                            {:landed-read-failed? true})))]
+    (merge {:new-module (value "--new-module")
+            :module (value "--module")
+            :creator (value "--creator")
+            :drawer (value "--drawer")}
+           comparison)))
+
 (defn- publish! [src-path out-path code-path args]
   (let [findings (volatile! [])
         directory? (fs/directory? src-path)
@@ -2826,7 +3012,7 @@
                    (do (when prior
                          (*record-render-finding* "prior comparison unavailable"
                                                   "prior-proposal-requires-proposal-directory"))
-                       (build (read-text src-path) code)))))]
+                       (build (read-text src-path) code (markdown-options args))))))]
     (spit out-path html :encoding "UTF-8")
     (doseq [[context finding] @findings] (report-finding! context finding))
     (report-check! "built page check" #(book-check/check-built-page html))
@@ -2837,7 +3023,7 @@
   (let [args (vec args)]
     (when (< (count args) 2)
       (binding [*out* *err*]
-        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
+        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI] [--new-module TYPE:TOPIC:VERSION] [--landed-module LANDED.md] [--module TYPE:TOPIC:VERSION] [--creator MODEL --drawer MODEL]"))
       (System/exit 1))
     (let [[src-path out-path] args
           ci (.indexOf args "--code")

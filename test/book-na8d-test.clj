@@ -53,15 +53,27 @@
     (is (str/includes? html "A plain source paragraph."))
     (is (not (str/includes? html "class=\"figure\"")))))
 
-(defn- build-plain-file [source]
-  (let [dir (fs/create-temp-dir)
-        src (str (fs/path dir "source.md"))
-        out (str (fs/path dir "page.html"))]
-    (try
-      (spit src source)
-      (let [result (shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) src out)]
-        (assoc result :html (when (fs/regular-file? out) (slurp out))))
-      (finally (fs/delete-tree dir)))))
+(defn- build-plain-file
+  ([source] (build-plain-file source {}))
+  ([source {:keys [args landed figures]}]
+   (let [dir (fs/create-temp-dir)
+         src (str (fs/path dir "source.md"))
+         out (str (fs/path dir "page.html"))
+         old (str (fs/path dir "landed.md"))
+         fig-dir (fs/path dir "figures")]
+     (try
+       (spit src source)
+       (when landed (spit old landed))
+       (when figures
+         (fs/create-dir fig-dir)
+         (doseq [[file body] figures]
+           (spit (str (fs/path fig-dir file)) body)))
+       (let [result (apply shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) src out
+                           (concat args
+                                   (when landed ["--landed-module" old])
+                                   (when figures ["--figures" (str fig-dir)])))]
+         (assoc result :html (when (fs/regular-file? out) (slurp out))))
+       (finally (fs/delete-tree dir))))))
 
 (deftest plain-source-renders-its-content-without-legacy-checks
   ;; The reported proposal had exactly this combination: a bare front matter
@@ -91,7 +103,9 @@
                     "Closing prose.\n")
         {:keys [exit err html]} (build-plain-file source)]
     (is (= 0 exit) err)
-    (is (str/includes? html "---\ndescription: Draft &lt;not markup&gt;\n\nvisibility: Listed\n---"))
+    (is (str/includes? html "<section class=\"description\">"))
+    (is (str/includes? html "Draft &lt;not markup&gt;"))
+    (is (str/includes? html "<dt>Visibility</dt><dd>Listed</dd>"))
     (is (str/includes? html ">```\n\n## Proposal 7: Example only\n::: shown\n```</code>"))
     (is (str/includes? html "<p>Closing prose.</p>"))))
 
@@ -137,24 +151,84 @@
 
 (deftest a-declared-new-module-is-rendered-as-markdown
   (let [{:keys [exit err html]}
-        (build-plain-file (str "---\ndescription: A new module.\ntype: NewModule\n---\n\n"
+        (build-plain-file (str "---\ndescription: A new module.\nvisibility: Named\ntype: NewModule\n---\n\n"
                                "# The whole module\n\n- A list item.\n+ A second item.\n"))]
     (is (= 0 exit) err)
     (is (str/includes? html "<meta name=\"page-type\" content=\"NewModule\">"))
     (is (str/includes? html "<h1 class=\"book-title\">The whole module</h1>"))
+    (is (str/includes? html "<section class=\"description\">"))
+    (is (str/includes? html "A new module."))
+    (is (str/includes? html "<dt>Visibility</dt><dd><ins>Named</ins></dd>"))
     (is (str/includes? html "<ul><li>A list item.</li><li>A second item.</li></ul>"))
     (is (= "" err))))
 
-(deftest a-declared-module-edit-needs-no-legacy-heading-or-note
+(deftest a-new-module-preview-uses-the-authored-markdown
+  (let [source (str "# Curriculum, whole\n\n"
+                    "```\n---\ndescription: >-\n  Curriculum assembles the start.\n  It reads the selected modules.\n"
+                    "visibility: Named\nstate: Dormant\n---\n```\n\n"
+                    "## Its signal\n\n```ethos sketch\nSignal\n[]\n[]\n[]\n[]\n```\n\n"
+                    "```markdown\n# Example module\n\nAn example paragraph.\n```\n\n"
+                    "```mermaid\nflowchart TB\n    A --> B\n```\n")
+        figures {"fig-1.svg" svg}
+        {:keys [exit err html]} (build-plain-file source {:args ["--new-module" "vision:curriculum:0"
+                                                                "--creator" "Fable" "--drawer" "Luna"]
+                                                         :figures figures})
+        plain (build-plain-file source {:figures figures})]
+    (is (= 0 exit) err)
+    (doseq [rendered ["<meta name=\"page-type\" content=\"NewModule\">"
+                      "<h1 class=\"book-title\">Curriculum, whole</h1>"
+                      "Created by Fable. Drawn by Luna."
+                      "{ Vision curriculum 0 }"
+                      "<section class=\"description\">"
+                      "Curriculum assembles the start. It reads the selected modules."
+                      "Visibility" "Named" "State" "Dormant"
+                      "<div class=\"add\"><h4>Its signal</h4>"
+                      "<pre class=\"code-add\"><code class=\"language-ethos\">"
+                      "Example module</h" "<p>An example paragraph.</p>"
+                      "<div class=\"figmark fig-add\"><div class=\"figure\""]]
+      (is (str/includes? html rendered) rendered))
+    (is (not (str/includes? html "description: &gt;-")))
+    (is (not (str/includes? html "mermaid-fallback")))
+    (is (not (str/includes? err "Ethos check warning")))
+    (is (= 0 (:exit plain)) (:err plain))
+    (is (str/includes? (:html plain) "<meta name=\"page-type\" content=\"Plain\">"))
+    (is (str/includes? (:html plain) "description: &gt;-"))
+    (is (not (str/includes? (first (str/split (:html plain) #"<!--" 2)) "<section class=\"description\">")))))
+
+(deftest a-module-edit-compares-two-whole-markdown-files
+  (let [landed (str "---\ndescription: The old start.\nvisibility: Named\nstate: Dormant\n---\n\n"
+                    "# Curriculum\n\nAn unchanged introduction.\n\n"
+                    "## Remove this part\n\nRemoved details.\n\n"
+                    "## The stable part\n\nUnchanged details.\n")
+        source (str "---\ndescription: The new start.\nvisibility: Listed\nstate: Dormant\n---\n\n"
+                    "# Curriculum\n\nAn unchanged introduction.\n\n"
+                    "## The stable part\n\nUnchanged details.\n\n"
+                    "## Add this part\n\nAdded details.\n")
+        {:keys [exit err html]} (build-plain-file source {:landed landed})]
+    (is (= 0 exit) err)
+    (doseq [rendered ["<meta name=\"page-type\" content=\"ModuleEdit\">" "<section class=\"description\">"
+                      "old" "new" "Named" "Listed" "Dormant"
+                      "Remove this part" "Add this part"]]
+      (is (str/includes? html rendered) rendered))
+    (is (re-find #"(?s)(?:class=\"del\">|<del>)(?:(?!</(?:div|del)>).)*Removed details\." html))
+    (is (re-find #"(?s)(?:class=\"add\">|<ins>)(?:(?!</(?:div|ins)>).)*Added details\." html))
+    (is (= 1 (count (re-seq #"An unchanged introduction\." html))))
+    (is (= 1 (count (re-seq #"Unchanged details\." html))))
+    (is (< (str/index-of html "An unchanged introduction.") (str/index-of html "Removed details.")
+           (str/index-of html "Unchanged details.") (str/index-of html "Added details.")))))
+
+(deftest a-declared-module-edit-without-its-landed-module-keeps-markdown-readable
   (let [{:keys [exit err html]}
         (build-plain-file (str "---\ntype: ModuleEdit\n---\n\n"
-                               "# A module edit\n\n- Delete this paragraph.\n\n"
-                               "Text between changes.\n\n+ Add this paragraph.\n"))]
+                               "# A module edit\n\n- First item.\n\n"
+                               "Text between lists.\n\n+ Second item.\n"))]
     (is (= 0 exit) err)
     (is (str/includes? html "<meta name=\"page-type\" content=\"ModuleEdit\">"))
-    (is (str/includes? html "<div class=\"del\"><p>Delete this paragraph.</p>"))
-    (is (str/includes? html "<div class=\"add\"><p>Add this paragraph.</p>"))
-    (is (str/includes? html "<p>Text between changes.</p>"))))
+    (is (re-find #"(?i)landed[- ]module" err))
+    (is (str/includes? html "<ul><li>First item.</li></ul>"))
+    (is (str/includes? html "<ul><li>Second item.</li></ul>"))
+    (is (str/includes? html "<p>Text between lists.</p>"))
+    (is (not (re-find #"<div class=\"(?:add|del)\">" (first (str/split html #"<!--" 2)))))))
 
 (deftest an-unknown-type-is-reported-and-preserves-the-page
   (let [{:keys [exit err html]}
@@ -165,7 +239,7 @@
     (is (str/includes? html "<ul><li>An item.</li></ul>"))))
 
 (deftest loose-legacy-markup-cannot-block-the-rest-of-a-file
-  (let [source (str "---\ntype: ModuleEdit\n---\n\n# A page\n\n::: comment later\nA source-only note.\n:::\n\n"
+  (let [source (str "Presentation.{ «A page» Proposal }\n\n# A page\n\n::: comment later\nA source-only note.\n:::\n\n"
                     "### Proposal 1: An example\n\n"
                     "::: dependencies\n<not a dependency>\n:::\n\n"
                     "::: move unknown\nfrom: a\nto: b\n\nAn unmapped move.\n:::\n\n"
