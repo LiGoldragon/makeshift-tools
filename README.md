@@ -121,6 +121,11 @@ lists, front matter and code fences remain content. The builder writes the HTML
 before reporting source findings on stderr, including findings from the legacy
 proposal checker. Run `book-check SOURCE.md` separately for the strict check.
 
+Book builds use the pinned Ethos Zero validator. A rejected fence retains its
+source and highlighting; the rejection (or validator failure) is reported on
+stderr after the HTML is written. A validator supplied through `--ethos-zero` or
+`--ethos-zero-real` uses the same `Check.{ [ «path» ] [] }` command contract.
+
 Figures are numbered in source order, one counter for the whole page: the
 n-th figure is `fig-n.svg` in the `--figures` directory. Every Mermaid fence
 takes the next number, wherever it sits: a proposal, a move, or

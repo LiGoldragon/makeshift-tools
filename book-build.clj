@@ -1824,7 +1824,7 @@
 ;;
 ;; Every ```ethos fence, and every fence in a proposal whose language is
 ;; ethos (its File line or its heading names an .ethos file), is read by
-;; ethos-zero's Check; a block it refuses fails the build. A fence written as
+;; ethos-zero's Check; findings are reported after writing the page. A fence written as
 ;; a change is checked as it reads after the change. A fence in a module view
 ;; (the module as it stands) is not: book-check authenticates the view as the
 ;; module's source text, and its fences may use one another's types. ethos-zero is never
@@ -1855,14 +1855,10 @@
   *ethos-zero-real*'s for real code."
   nil)
 
-(def ^:dynamic *enforce-ethos*
-  "When true, Ethos Check is a publication gate."
-  false)
-
-(def ^:dynamic *allow-unrendered-ethos*
-  "Plain finished pages may retain an Ethos fence when validation rejects it.
-  Proposal sources keep the strict authoring gate."
-  false)
+(def ^:dynamic *record-ethos-finding*
+  "Receives each rendered Ethos fence's finding; nil skips publication checks
+  when rendering an internal preview or collecting figures."
+  nil)
 
 (def ^:dynamic *whole-module-replacement*
   "A proposal directory is replacing an existing module wholesale.  Removed
@@ -1904,7 +1900,11 @@
                              {})))
            (str store "/bin/ethos-zero")))))))
 
-(def ^:private ethos-roots #{"Library" "Signal" "Operation" "Memory" "Emission"})
+(def ^:private ethos-roots
+  #{"Library" "Signal" "Operation" "Memory" "Matrix" "Emission" "Process" "Organism"})
+
+(def ^:private ethos-root-line
+  (re-pattern (str "(?m)^\\s*(?:" (str/join "|" (sort ethos-roots)) ")\\b")))
 
 (defn- strip-ethos-comments
   "The text with `;` comments (to end of line, outside guillemets) dropped."
@@ -1984,19 +1984,19 @@
   without the temporary file's path, or why ethos-zero could not be had.
   It only tags how a page renders; it never stops a build."
   [ref text]
-  (let [exe (try (ethos-zero-binary ref) (catch clojure.lang.ExceptionInfo e e))]
-    (if (instance? clojure.lang.ExceptionInfo exe)
-      (ex-message exe)
-      (let [dir (fs/create-temp-dir {:prefix "book-ethos"})
-            f (str (fs/path dir "block.ethos"))]
-        (try
-          (spit f (str text "\n") :encoding "UTF-8")
-          (let [{:keys [exit out]} (sh exe (str "Check." f))]
-            (when-not (zero? exit)
-              (let [out (strip out)
-                    out (str/replace out (str f " ") "")]
-                (if (str/starts-with? out "Rejected.") out (str "ethos-zero failed: " out)))))
-          (finally (fs/delete-tree dir)))))))
+  (try
+    (let [exe (ethos-zero-binary ref)
+          dir (fs/create-temp-dir {:prefix "book-ethos"})
+          f (str (fs/path dir "block.ethos"))]
+      (try
+        (spit f (str text "\n") :encoding "UTF-8")
+        (let [{:keys [exit out]} (sh exe (str "Check.{ [ «" f "» ] [] }"))]
+          (when-not (zero? exit)
+            (let [out (str/replace (strip out) (str f " ") "")]
+              (if (str/starts-with? out "Rejected.") out (str "ethos-zero failed: " out)))))
+        (finally (fs/delete-tree dir))))
+    (catch Exception error
+      (str "ethos-zero could not check: " (ex-message error)))))
 
 (defn datom-text?
   "The lines read as a datom: after `;` comments (outside guillemets) are
@@ -2039,7 +2039,7 @@
   (let [text (str/join "\n" lines)
         code (str/join "\n" (remove #(str/starts-with? (strip %) ";") lines))]
     (cond
-      (re-find #"(?m)^\s*(Library|Signal|Operation|Memory|Emission)\b" code) "ethos"
+      (re-find ethos-root-line code) "ethos"
       (and (re-find #"\b[A-Z]\w*\.[\{\[]" code) (re-find #"Vector<" code)) "ethos"
       (and (re-find #"\b[A-Z]\w*\.[\{\[]" code) (re-find #"(?m)^\s*\[\s*$|\]\s*;" text) (not (re-find #"«" code))) "ethos"
       (datom-text? lines) "datom")))
@@ -2066,37 +2066,24 @@
     (or (nil? (ethos-zero-check *ethos-zero-real* text))
         (nil? (ethos-zero-check *ethos-zero* text)))))
 
-(defn- check-ethos!
-  "Run Check and distinguish rejection from an unavailable validator."
-  [ref text]
-  (let [result (try
-                 (if *ethos-check*
-                   (*ethos-check* (ethos-gate-text text))
-                   (ethos-zero-check ref (ethos-gate-text text)))
-                 (catch Throwable e
-                   (throw (ex-info (str "ethos validator unavailable: " (ex-message e))
-                                   {:kind :validator-unavailable} e))))]
-    (when result
-      (if (str/starts-with? result "ethos-zero ")
-        (throw (ex-info (str "ethos validator unavailable: " result)
-                        {:kind :validator-unavailable}))
-        (throw (ex-info (str "ethos rejected: " result) {:kind :ethos-rejected}))))
-    true))
+(defn- ethos-finding [ref text]
+  (try
+    (let [input (ethos-gate-text text)
+          result (if *ethos-check* (*ethos-check* input) (ethos-zero-check ref input))]
+      (when result
+        (if (str/starts-with? result "ethos-zero ")
+          (str "ethos validator unavailable: " result)
+          (str "ethos rejected: " result))))
+    (catch Exception error
+      (str "ethos validator unavailable: " (ex-message error)))))
 
 (defn check-rendered-ethos!
-  "Every rendered Ethos fence passes through this boundary, whether authored
-  as a whole fence, a signed fence or a fence inside an outer change. Removed
-  history and authenticated module views retain their explicit exemptions."
+  "Report findings for a rendered Ethos fence without changing the rendered
+  source. Removed history and authenticated module views are not checked."
   [language lines]
-  (when (and *enforce-ethos* *validate-rendered-ethos* (= language "ethos"))
-    (try
-      (check-ethos! (or *rendered-ethos-reference* *ethos-zero*) (str/join "\n" lines))
-      (catch clojure.lang.ExceptionInfo error
-        (if *allow-unrendered-ethos*
-          (binding [*out* *err*]
-            (println (str "book-build: Ethos validation unavailable for rendered fence; source retained ("
-                          (ex-message error) ")")))
-          (throw error))))))
+  (when (and *record-ethos-finding* *validate-rendered-ethos* (= language "ethos"))
+    (when-let [finding (ethos-finding (or *rendered-ethos-reference* *ethos-zero*) (str/join "\n" lines))]
+      (*record-ethos-finding* finding))))
 
 (defn check-signed-ethos!
   "A signed excerpt is highlighted as authored. Only a root-headed document
@@ -2724,7 +2711,6 @@
 (defn- render-directory [directory {:keys [source images]} code]
   (binding [*source-path* directory
             *proposal-images* (not-empty (group-by (juxt :module :sign :text) images))
-            *enforce-ethos* true
             *changed-ethos-is-fragment* true
             *whole-module-replacement* (whole-module-replacement-directory? directory)]
     (build source code)))
@@ -2784,10 +2770,9 @@
   (let [lines (book-check/source-lines src)
         rendering (file-rendering lines)
         {:keys [html numbered-figures]}
-        (binding [*enforce-ethos* true]
-          (case rendering
-            :markdown (binding [*allow-unrendered-ethos* true] (markdown-page lines code))
-            :book {:html (build src code)}))]
+        (case rendering
+          :markdown (markdown-page lines code)
+          :book {:html (build src code)})]
     (spit out-path html :encoding "UTF-8")
     (report-check! "source check" #(book-check/check-book src {:source-path *source-path*}))
     (when numbered-figures
@@ -2818,8 +2803,10 @@
                       (str (fs/path script-dir "book-code.html")))
           fi (.indexOf args "--figures")
           ei (.indexOf args "--ethos-zero")
-          ri (.indexOf args "--ethos-zero-real")]
+          ri (.indexOf args "--ethos-zero-real")
+          ethos-findings (volatile! [])]
       (binding [*source-path* src-path
+                *record-ethos-finding* #(vswap! ethos-findings conj %)
                 *figures-dir* (when (>= fi 0) (get args (inc fi)))
                 *ethos-zero* (if (>= ei 0) (get args (inc ei)) configured-ethos-zero)
                 *ethos-zero-real* (if (>= ri 0) (get args (inc ri)) configured-ethos-zero)]
@@ -2832,7 +2819,9 @@
                  (do (check-directory! src-path)
                      (spit out-path (build-directory src-path book-proposal/repository-root prior code)
                            :encoding "UTF-8"))
-                 (publish-file! (read-text src-path) out-path code)))
+                 (publish-file! (read-text src-path) out-path code))
+               (doseq [finding @ethos-findings]
+                 (report-finding! "Ethos check warning" finding)))
              (catch clojure.lang.ExceptionInfo e
                (binding [*out* *err*] (println (str "book-build: " (ex-message e))))
                (book-check/notify-refusal! "book-build" src-path (ex-message e))

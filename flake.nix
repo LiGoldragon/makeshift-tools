@@ -3,7 +3,7 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
-  inputs.ethos-zero.url = "github:LiGoldragon/ethos-zero/2999292dc67c8608e54d32c333c550b29153cbff";
+  inputs.ethos-zero.url = "github:LiGoldragon/ethos-zero/70b93e41271d0633e61a11f6eb26eec30ff00599";
   inputs.tree-sitter-ethos = {
     url = "github:LiGoldragon/tree-sitter-ethos";
     flake = false;

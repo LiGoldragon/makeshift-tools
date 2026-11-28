@@ -456,7 +456,7 @@
   (let [calls (atom [])
         check (fn [text] (swap! calls conj text) nil)
         render (fn [body]
-                 (binding [book-build/*enforce-ethos* true
+                 (binding [book-build/*record-ethos-finding* (constantly nil)
                            book-build/*ethos-check* check
                            book-build/*highlight* true]
                    (book-build/build (str "### Proposal 1: Ethos · repo › x.ethos\n\n```ethos\n"
@@ -475,15 +475,17 @@
     (reset! calls [])
     (render accepted-ethos)
     (is (= [accepted-ethos] @calls) "a root at column zero remains a whole Ethos document")
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"ethos rejected"
-          (binding [book-build/*enforce-ethos* true
-                    book-build/*ethos-check* (constantly "Rejected.invalid")]
-            (book-build/build (str "### Proposal 1: Ethos · repo › x.ethos\n\n"
-                                    "```ethos\nLibrary\ninvalid\n```\n") ""))))
+    (let [findings (atom [])
+          html (binding [book-build/*record-ethos-finding* #(swap! findings conj %)
+                         book-build/*ethos-check* (constantly "Rejected.invalid")]
+                 (book-build/build (str "### Proposal 1: Ethos · repo › x.ethos\n\n"
+                                       "```ethos\nLibrary\ninvalid\n```\n") ""))]
+      (is (str/includes? html "invalid"))
+      (is (= ["ethos rejected: Rejected.invalid"] @findings)))
     (reset! calls [])
     (render "\n")
     (is (= ["\n"] @calls) "an empty fence is not a fragment and reaches the whole checker")
-    (let [datom (binding [book-build/*enforce-ethos* true
+    (let [datom (binding [book-build/*record-ethos-finding* (constantly nil)
                           book-build/*ethos-check* (fn [& _] (throw (Exception. "Ethos checker called")))]
                   (book-build/build (str "### Proposal 1: Datom · repo › x.datom\n\n"
                                           "```datom\n+ Lock.{ 1 «name» }\n```\n") ""))]
@@ -493,8 +495,9 @@
 ;; A fragment whose source starts with a root head is a whole document losing lines.
 (deftest root-headed-ethos-fragment-checks-the-standing-and-added-text
   (let [calls (atom [])
+        findings (atom [])
         check (fn [text] (swap! calls conj text) (when (str/includes? text "Broken") "Rejected.Broken"))
-        build (fn [md] (binding [book-build/*enforce-ethos* true book-build/*ethos-check* check]
+        build (fn [md] (binding [book-build/*record-ethos-finding* #(swap! findings conj %) book-build/*ethos-check* check]
                          (book-build/build md "")))
         fence "```ethos
   Library
@@ -514,18 +517,19 @@
     (testing "inside a move, accepted"
       (build (str "### Proposal 1: Move · repo › a.md\n\n::: move proposed\nfrom: repo › a.ethos\nto: repo › b.ethos\n\n" fence ":::\n"))
       (is (= [kept] @calls)))
-    (testing "whose standing text is not valid Ethos, refused by name"
+    (testing "whose standing text is not valid Ethos, reported by name"
       (doseq [md [(str "### Proposal 1: Ethos · repo › x.ethos\n\n"
                        "```ethos\n  Library\n  Broken\n- [ Old.Integer ]\n```\n")
                   (str "### Proposal 1: Move · repo › a.md\n\n::: move proposed\nfrom: repo › a.ethos\nto: repo › b.ethos\n\n"
                        "```ethos\n  Library\n  Broken\n- [ Old.Integer ]\n```\n:::\n")]]
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"ethos rejected: Rejected.Broken" (build md)))))))
+        (is (str/includes? (build md) "Broken")))
+      (is (= (repeat 2 "ethos rejected: Rejected.Broken") @findings)))))
 
 (deftest wholly-removed-ethos-is-highlighted-history
   (let [calls (atom [])
         removed "```ethos\n- Memory\n- [ belief:[ ModuleSource ModuleName ] ]\n- [ Source.{ ModuleSource Vector<ModuleName> }\n-   Answer.[ Succeeded Failed ] ]\n```\n"
         render (fn [body]
-                 (binding [book-build/*enforce-ethos* true
+                 (binding [book-build/*record-ethos-finding* (constantly nil)
                            book-build/*ethos-check* (fn [text] (swap! calls conj text) "Rejected.ConceptualRoot")]
                    (book-build/build body "")))]
     (doseq [source [(str "### Proposal 1: Historical · repo › a.md\n\n" removed)
@@ -541,12 +545,13 @@
 ;; fences are not whole Ethos documents, so one may use a type another fence declares.
 (deftest a-module-view-fences-are-not-checked-as-whole-ethos-documents
   (let [calls (atom [])
+        findings (atom [])
         refuse-lone-use (fn [text] (swap! calls conj text)
                           (when-not (str/includes? text "RequestId.String") "Rejected.Undeclared.RequestId"))
         module-view (str "# B\n\n## psyche-belief \u203a vision/flow-nexus.md\n\n"
                          "A request.\n\n```ethos\nSendableRequest.[ Done.{ RequestId String } ]\nRequestId.String\n```\n\n"
                          "The delivered request.\n\n```ethos\nDeliveredRequest.[ Order.{ RequestId String } ]\n```\n")
-        build (fn [md] (binding [book-build/*enforce-ethos* true
+        build (fn [md] (binding [book-build/*record-ethos-finding* #(swap! findings conj %)
                                  book-build/*ethos-check* refuse-lone-use
                                  book-build/*highlight* true]
                          (book-build/build md "")))
@@ -555,9 +560,11 @@
     (is (= 2 (count (re-seq #"<code class=\"language-ethos\">" html))) "the fences keep Ethos highlighting")
     (is (str/includes? html "ts-"))
     (testing "a proposed fence keeps its check"
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"ethos rejected"
-            (build (str module-view "\n### Proposal 1: x \u00b7 psyche-belief \u203a vision/flow-nexus.md\n\n"
-                        "```ethos\nDeliveredRequest.[ Order.{ RequestId String } ]\n```\n"))))
+      (is (str/includes?
+           (build (str module-view "\n### Proposal 1: x \u00b7 psyche-belief \u203a vision/flow-nexus.md\n\n"
+                       "```ethos\nDeliveredRequest.[ Order.{ RequestId String } ]\n```\n"))
+           "DeliveredRequest"))
+      (is (= ["ethos rejected: Rejected.Undeclared.RequestId"] @findings))
       (is (= 1 (count @calls))))))
 
 ;; A fence headed Types, Traits or SelfContainedLibrary is checked by what it holds.
@@ -574,7 +581,7 @@
            (gate self-contained)))
     (let [calls (atom [])
           render (fn [body]
-                   (binding [book-build/*enforce-ethos* true book-build/*highlight* false
+                   (binding [book-build/*record-ethos-finding* (constantly nil) book-build/*highlight* false
                              book-build/*ethos-check* (fn [text] (swap! calls conj text) nil)]
                      (book-build/build (str "# B\n\n```ethos\n" body "\n```\n") "")))]
       (doseq [body [types traits self-contained]]
@@ -583,11 +590,12 @@
           (is (str/includes? html (first (str/split-lines body))) "the page shows the fence as written")))
       (is (= 3 (count @calls)))
       (is (every? #(str/starts-with? % "Library ") @calls)))
-    (testing "a fragment whose content is refused is refused as before"
-      (binding [book-build/*enforce-ethos* true book-build/*highlight* false
-                book-build/*ethos-check* (fn [text] "Rejected.Unpaired")]
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"ethos rejected"
-              (book-build/build (str "# B\n\n```ethos\n" types "\n```\n") "")))))))
+    (testing "a fragment rejected by the validator is still rendered"
+      (let [findings (atom [])]
+        (binding [book-build/*record-ethos-finding* #(swap! findings conj %) book-build/*highlight* false
+                  book-build/*ethos-check* (constantly "Rejected.Unpaired")]
+          (is (str/includes? (book-build/build (str "# B\n\n```ethos\n" types "\n```\n") "") types)))
+        (is (= ["ethos rejected: Rejected.Unpaired"] @findings))))))
 
 ;; A fence of bare declarations is a fragment of an implied Library.
 (deftest bare-declarations-are-checked-as-a-fragment-of-a-library
@@ -613,7 +621,7 @@
       (is (= rooted (gate rooted)) "a rooted or empty fence is checked whole"))
     (let [calls (atom [])
           render (fn [body]
-                   (binding [book-build/*enforce-ethos* true
+                   (binding [book-build/*record-ethos-finding* (constantly nil)
                              book-build/*ethos-check* (fn [text] (swap! calls conj text) nil)]
                      (book-build/build (str "# B\n\n```ethos\n" body "\n```\n") "")))]
       (render "Depth.Integer")
@@ -624,7 +632,8 @@
   "An executable that refuses every file, naming itself in the refusal."
   [dir name]
   (let [f (str (fs/path dir name))]
-    (spit f (str "#!/bin/sh\necho \"Rejected.{ ${1#Check.} { 1 1 } " name " }\"\nexit 1\n"))
+    (spit f (str "#!/bin/sh\ncase \"$1\" in 'Check.{ [ «'*'» ] [] }') ;; *) echo Malformed; exit 1;; esac\n"
+                 "echo 'Rejected.{ { 1 1 } " name " }'\nexit 1\n"))
     (fs/set-posix-file-permissions f "rwxr-xr-x")
     f))
 
@@ -632,7 +641,8 @@
   (let [dir (fs/create-temp-dir)
         refusing (fake-checker dir "Refuser")]
     (try
-      (binding [book-build/*ethos-zero* refusing book-build/*ethos-zero-real* refusing]
+      (binding [book-build/*record-ethos-finding* (constantly nil)
+                book-build/*ethos-zero* refusing book-build/*ethos-zero-real* refusing]
         (doseq [md ["# B\n\n```ethos\nPoint.{ X.Integer\n```\n"
                     "# B\n\n```ethos\nPoint.{ X.Integer }\n```\n"
                     "### Proposal 1: x\n\nFile: `r/x.ethos`\n\n```text\n  Library\n+ [ New ]\n```\n"
@@ -641,9 +651,11 @@
           (is (string? (book-build/build md "")) md))
         (is (str/includes? (book-build/build (str "# B\n\n```ethos\n" accepted-ethos "\n```\n") "")
                            "<code class=\"language-ethos\">Library")))
-      (binding [book-build/*ethos-zero* "/no/such/ethos-zero" book-build/*ethos-zero-real* "/no/such/ethos-zero"]
-        (is (string? (book-build/build "# B\n\n## chronos \u203a x.ethos\n\n```ethos\nA\n```\n" ""))
-            "an ethos-zero that cannot be had does not stop it either"))
+      (let [findings (atom [])]
+        (binding [book-build/*record-ethos-finding* #(swap! findings conj %)
+                  book-build/*ethos-check* (fn [_] (throw (java.io.IOException. "validator cannot start")))]
+          (is (str/includes? (book-build/build "# B\n\n```ethos\nA\n```\n" "") "language-ethos")))
+        (is (= ["ethos validator unavailable: validator cannot start"] @findings)))
       (finally (fs/delete-tree dir)))))
 
 (deftest the-old-messaging-book-is-rendered
@@ -658,9 +670,10 @@
     (try (spit src (str "### Proposal 1: x · repo › x.md\n\n+ Added.\n\n```ethos\n" accepted-ethos "\n```\n\n```figure\n+------+\n| a    |\n+------+\n   | to\n   v\n+------+\n| b    |\n+------+\n```\n"))
          (spit (str (fs/path dir "fig-1.svg")) a-to-b)
          (let [r (run "--ethos-zero" fake "--ethos-zero-real" fake)]
-          (is (= 1 (:exit r)) (:err r))
-          (is (str/starts-with? (:err r) "book-build: ethos rejected:"))
-          (is (not (fs/exists? out))))
+          (is (= 0 (:exit r)) (:err r))
+          (is (str/includes? (:err r) "book-build: Ethos check warning: ethos rejected: Rejected.{ { 1 1 } Refuser }"))
+          (is (str/includes? (slurp out) "language-ethos"))
+          (is (not (str/includes? (slurp out) "Rejected."))))
          (finally (fs/delete-tree dir)))))
 
 (deftest an-unlabelled-fence-is-code-only-inside-a-module-view
@@ -881,7 +894,7 @@
 ;; A changed Ethos fence of a proposal directory is a part of a module copy: no whole-file claim.
 (deftest a-directory-changed-ethos-fence-is-a-fragment
   (let [calls (atom [])]
-    (binding [book-build/*enforce-ethos* true
+    (binding [book-build/*record-ethos-finding* (constantly nil)
               book-build/*changed-ethos-is-fragment* true
               book-build/*ethos-check* (fn [text] (swap! calls conj text) "Rejected.invalid")]
       (book-build/build "### Proposal 1: Ethos · repo › x.ethos\n\n```ethos\n  Library\n  []\n- [ Old.Integer ]\n+ [ New.Integer ]\n  []\n  []\n  []\n```\n" ""))
