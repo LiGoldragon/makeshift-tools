@@ -2181,6 +2181,9 @@
                       (some->> first-field (re-find #"^[A-Za-z_][A-Za-z0-9_ -]*:")))
               closing-rule)
         front-matter (when end (subvec lines 0 (inc end)))
+        body (if end (subvec lines (inc end)) lines)
+        presentation (book-check/source-presentation body)
+        edit-presentation (when (#{"Proposal" "Review"} (:kind presentation)) presentation)
         declarations (vec (keep front-matter-type front-matter))
         declared (first declarations)
         type (when (contains? page-renderers declared) declared)]
@@ -2193,9 +2196,13 @@
 
       (and begins-with-rule? (nil? closing-rule) (some-> first-field front-matter-type))
       (*record-render-finding* "page type" "unclosed front matter; shown as Plain"))
-    {:type (if (= 1 (count declarations)) (or type "Plain") "Plain")
+    {:type (case (count declarations)
+             0 (if edit-presentation "ModuleEdit" "Plain")
+             1 (or type "Plain")
+             "Plain")
      :front-matter front-matter
-     :body (if end (subvec lines (inc end)) lines)}))
+     :edit-presentation edit-presentation
+     :body body}))
 
 (defn- markdown-heading [line]
   (let [[_ hashes text] (re-find #"^(#{1,6}) (.*)$" line)]
@@ -2761,24 +2768,28 @@
     [[:fence "text" (vec lines) :per-line]]
     (flush-para lines)))
 
-(defn- render-prose-page [body code]
+(defn- render-prose-page [{:keys [body]} code]
   (let [{:keys [html numbered-figures]} (markdown-page body code)]
     (report-unused-figures! numbered-figures)
     html))
 
+(defn- render-module-edit [{:keys [body edit-presentation]} code]
+  (render-edit (str/join "\n" body) code (if edit-presentation flush-para edit-paragraph)))
+
 (def ^:private page-renderers
   {"Plain" render-prose-page
    "NewModule" render-prose-page
-   "ModuleEdit" (fn [body code] (render-edit (str/join "\n" body) code edit-paragraph))})
+   "ModuleEdit" render-module-edit})
 
 (defn build
   "Render a Markdown page according to its declared front-matter type."
   [source code]
-  (let [{:keys [type front-matter body]} (read-page-source source)
-        render (page-renderers type)]
+  (let [{:keys [type front-matter body] :as page} (read-page-source source)
+        render (page-renderers type)
+        body (source-comment-lines (into (vec (repeat (count front-matter) "")) body))]
     (str "<meta name=\"page-type\" content=\"" type "\">\n"
          (when front-matter (str (code-html "text" front-matter) "\n"))
-         (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body)) code))))
+         (render (assoc page :body body) code))))
 
 (defn- build-directory [directory root prior code]
   (let [{:keys [findings literal-source] :as page}

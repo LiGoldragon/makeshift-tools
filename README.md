@@ -124,11 +124,13 @@ type: NewModule
 ---
 ```
 
-`Plain` renders Markdown as authored and is the default when there is no
-type. `NewModule` renders the whole module as Markdown. `ModuleEdit` renders
-changes with their marks; numbered proposal headings are optional. A heading
-or a code example does not select the page type. An unknown type is reported
-and rendered as Plain.
+`Plain` renders Markdown as authored. `NewModule` renders the whole module as
+Markdown. `ModuleEdit` renders changes with their marks; numbered proposal
+headings are optional. An existing source that opens with a `Presentation`
+proposal or review declaration keeps its change-sheet rendering when no
+front-matter type is supplied. Other undeclared sources are Plain: a heading or
+code example does not select the page type. An unknown type is reported and
+rendered as Plain.
 
 Explicit author-only notes stay in the source. Legacy markup that cannot be
 rendered as a change, and figures and images that cannot be drawn, keep their

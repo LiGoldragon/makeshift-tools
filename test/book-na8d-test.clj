@@ -108,6 +108,33 @@
     (is (str/includes? html "<ul><li>A list item.</li></ul>"))
     (is (= "" err))))
 
+(def legacy-presentation-source
+  (str "Presentation.{ «The new curriculum» Proposal }\n\n# Draft title\n\nCreated by Fable.\n\n"
+       "## psyche-belief › vision/curriculum/0.md, a new file\n\n"
+       "#### Proposal 1: The whole module, as proposed · psyche-belief › vision/curriculum/0.md\n\n"
+       "::: description\n+ The curriculum assembles a start.\n:::\n\n"
+       "+ ## Its signal\n+\n"
+       "```ethos\n+ Signal\n+ []\n+ [ Ask ]\n+ [ Records.⟦Record⟧ ]\n+ [ Record.{ String } ]\n```\n"))
+
+(deftest an-existing-presentation-keeps-its-change-sheet
+  (let [{:keys [exit err html]} (build-plain-file legacy-presentation-source)]
+    (is (= 0 exit) err)
+    (doseq [value ["<meta name=\"page-type\" content=\"ModuleEdit\">"
+                   "<h1 class=\"book-title\">The new curriculum</h1>"
+                   "{ Vision curriculum 0 }" "<section class=\"description\">"
+                   "<div class=\"add\"><h4>Its signal</h4>"
+                   "<pre class=\"code-add\"><code class=\"language-ethos\">"]]
+      (is (str/includes? html value) value))
+    (is (not (str/includes? html "::: description")))
+    (is (not (str/includes? err "Ethos check warning")))))
+
+(deftest an-explicit-plain-type-takes-precedence-over-a-presentation
+  (let [{:keys [exit err html]} (build-plain-file (str "---\ntype: Plain\n---\n\n" legacy-presentation-source))]
+    (is (= 0 exit) err)
+    (is (str/includes? html "<meta name=\"page-type\" content=\"Plain\">"))
+    (is (str/includes? html "<h1 class=\"book-title\">Draft title</h1>"))
+    (is (str/includes? html "<p>Presentation.{ «The new curriculum» Proposal }</p>"))))
+
 (deftest a-declared-new-module-is-rendered-as-markdown
   (let [{:keys [exit err html]}
         (build-plain-file (str "---\ndescription: A new module.\ntype: NewModule\n---\n\n"
