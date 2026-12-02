@@ -121,21 +121,27 @@ A Markdown file declares its page type in its leading front matter:
 ```markdown
 ---
 type: NewModule
+module: vision:flow-nexus:0
 ---
 ```
 
-`Plain` renders Markdown as authored and is the default when there is no
-type. `NewModule` renders the whole module as Markdown. `ModuleEdit` renders
-changes with their marks; numbered proposal headings are optional. A heading
-or a code example does not select the page type. An unknown type is reported
-and rendered as Plain.
+`Plain` renders only the Markdown body and is the default when there is no
+type. `NewModule` renders the whole module as Markdown, without change marks.
+It requires one typed module identity (`kind:topic:version`), displayed as the
+page title and module head. The authored body, including its headings, follows
+the module's front matter. `ModuleEdit` renders changes with their marks;
+numbered proposal headings are optional. The page type is not displayed as a
+front-matter field. A heading or a code example does not select the page type.
+An unknown type is reported and rendered as Plain.
 
 Explicit author-only notes stay in the source. Legacy markup that cannot be
 rendered as a change, and figures and images that cannot be drawn, keep their
 readable source. Proposal directories still work as inputs: when a module
 cannot be compared, its readable text retains no change marks. The builder
-writes the HTML before reporting findings on stderr. Run `book-check`
-separately for the editorial checks on the legacy proposal form.
+writes the HTML before reporting rendering findings on stderr. Run
+`book-check` separately: explicit `Plain` and `NewModule` sources receive
+Markdown checks, including refusal of standalone legacy structural rows;
+other sources retain the structured checks.
 
 Book builds use the pinned Ethos Zero validator. A rejected fence retains its
 source and highlighting; the rejection (or validator failure) is reported on

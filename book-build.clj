@@ -46,7 +46,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.1")
+(def version "0.1.2")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -991,10 +991,11 @@
       (str "<section class=\"fm front-matter\"><div class=\"fm-label\">Front matter</div><dl>"
            (apply str fields) "</dl></section>"))))
 
-(defn- page-front-matter-html [lines]
+(defn- page-front-matter-html [lines type]
   (let [fields (book-proposal/front-fields (subvec lines 1 (dec (count lines))))
         descriptions (filter #(= "description" (:key %)) fields)
-        fields (remove #(= "description" (:key %)) fields)]
+        excluded (cond-> #{"description" "type"} (= "NewModule" type) (conj "module"))
+        fields (remove #(excluded (:key %)) fields)]
     (str (apply str (for [description descriptions
                           :let [value (book-proposal/field-text description)]]
                       (description-view-html {:current (if (str/blank? value) "None" value)})))
@@ -2299,19 +2300,23 @@
   (or (when-let [figure (book-check/data-figure-line text)] (source-image-html figure))
       (body-html [:p text])))
 
-(defn- markdown-page [lines code]
+(defn- markdown-page [lines code {:keys [module-title front-html]}]
   (let [number (volatile! 0)
         render-figure (figure-renderer number)
         bodies (->> lines markdown-chunks
                     (mapcat #(split-chunk % :page))
                     vec)
-        title-index (first (keep-indexed (fn [i [kind line]]
-                                          (when (and (= :heading kind) (str/starts-with? line "# ")) i))
-                                        bodies))
-        page-title (some->> title-index (get bodies) second markdown-heading second)
+        title-index (when-not module-title
+                      (first (keep-indexed (fn [i [kind line]]
+                                            (when (and (= :heading kind) (str/starts-with? line "# ")) i))
+                                          bodies)))
+        page-title (or module-title (some->> title-index (get bodies) second markdown-heading second))
         parts (concat
                ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"]
                (when page-title [(str "<title>" (esc page-title) "</title>")])
+               (when module-title
+                 [(str "<h1 class=\"book-title module-head\"><code>" (esc module-title) "</code></h1>")])
+               (when (seq front-html) [front-html])
                (map-indexed
                 (fn [i [kind body :as block]]
                   (case kind
@@ -2848,25 +2853,31 @@
     [[:fence "text" (vec lines) :per-line]]
     (flush-para lines)))
 
-(defn- render-prose-page [body code]
-  (let [{:keys [html numbered-figures]} (markdown-page body code)]
+(defn- render-prose-page [body code options]
+  (let [{:keys [html numbered-figures]} (markdown-page body code options)]
     (report-unused-figures! numbered-figures)
     html))
 
 (def ^:private page-renderers
   {"Plain" render-prose-page
    "NewModule" render-prose-page
-   "ModuleEdit" (fn [body code] (render-edit (str/join "\n" body) code edit-paragraph))})
+   "ModuleEdit" (fn [body code _] (render-edit (str/join "\n" body) code edit-paragraph))})
 
 (defn build
   "Render a Markdown page according to its declared front-matter type."
   [source code]
   (let [{:keys [type front-matter body]} (read-page-source source)
+        whole-module? (= "NewModule" type)
+        module-title (when whole-module?
+                       (let [{:keys [module-title error]} (book-check/declared-page-controls front-matter)]
+                         (or module-title (throw (ex-info (or (:reason error) "missing-page-module") error)))))
+        front-html (when (and front-matter (not= "Plain" type))
+                     (page-front-matter-html front-matter type))
         render (page-renderers type)]
     (str "<meta name=\"page-type\" content=\"" type "\">\n"
-         (when (and front-matter (not= "Plain" type))
-           (str (page-front-matter-html front-matter) "\n"))
-         (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body)) code))))
+         (when (and front-html (not whole-module?)) (str front-html "\n"))
+         (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body))
+                 code (when whole-module? {:module-title module-title :front-html front-html})))))
 
 (defn- build-directory [directory root prior code]
   (let [{:keys [findings literal-source] :as page}

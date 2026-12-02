@@ -189,12 +189,46 @@
   (is (= [{:line 1 :reason "unclosed-page-front-matter"}]
          (check "---\ndescription: Notes.\ntype: Plain\n")))
   (doseq [source ["Presentation.{ Notes.1 }\n\n# Notes\n\nStandalone prose.\n"
-                  "---\ntype: NewModule\n---\n\nStandalone prose.\n"
                   "---\ntype: ModuleEdit\n---\n\nStandalone prose.\n"
                   "# Notes\n\n```yaml\n---\ntype: Plain\n---\n```\n\nStandalone prose.\n"]]
     (is (some #{"missing-proposal"} (reasons source)) source))
   (is (= [] (check good)))
   (is (= ["no-change-in-proposal"] (reasons (str/replace good "+ Use the supported route.\n" "")))))
+
+(def new-module-header "---\ntype: NewModule\nmodule: vision:flow-nexus:0\n---\n")
+
+(deftest explicit-new-module-checks-the-whole-markdown-source
+  (let [source (str new-module-header
+                    "# The Flow Nexus\n\nWhole prose.\n\n"
+                    "## Proposal headings can be ordinary headings\n\n- One\n+ Two\n\n"
+                    "~~~text\n~~Literal example~~\n━━━━━━\n~~~\n\n"
+                    "```yaml\n---\ntype: Plain\nmodule: bogus\n---\n```\n")]
+    (is (= [] (check source {:read-module throwing :dependency-names throwing})))
+    (is (= [] (check (str/replace source "\n" "\r\n")))))
+  (doseq [[body reason] [["~~Removed row.~~\n" "unsupported-legacy-structural-row"]
+                         ["━━━━━━\n" "unsupported-legacy-structural-row"]
+                         ["> A block quote.\n" "quote-block-in-book"]
+                         ["~~~text\nNo closing fence.\n" "unclosed-code-fence"]
+                         ["~~~text\n## Markdown as code\n~~~\n" "markdown-in-code-block"]
+                         ["::: comment\nUnclosed author note.\n" "unclosed-comment-container"]
+                         ["![](https://example.invalid/chart.svg)\n" "data-figure-sibling-svg-required"]]]
+    (is (= [{:line 6 :reason reason}]
+           (check (str new-module-header "\n" body) {:source-path (fs/path root "page.md")})) body)))
+
+(deftest new-module-requires-one-typed-module-identity-in-its-front-matter
+  (doseq [[fields line reason]
+          [["" 2 "missing-page-module"]
+           ["module: vision:flow-nexus\n" 3 "invalid-page-module"]
+           ["module: vision/flow-nexus/0.md\n" 3 "invalid-page-module"]
+           ["module: unknown:flow-nexus:0\n" 3 "invalid-page-module"]
+           ["module: Vision:flow-nexus:0\n" 3 "invalid-page-module"]
+           ["module: [vision:flow-nexus:0]\n" 3 "invalid-page-module"]
+           ["module: vision:flow-nexus:0\n  extra\n" 3 "invalid-page-module"]
+           ["module: vision:flow-nexus:0\nmodule: vision:other:0\n" 4 "duplicate-page-module"]
+           ["module: vision:flow-nexus:0\n\"module\": vision:flow-nexus:0\n" 4 "duplicate-page-module"]]]
+    (is (= [{:line line :reason reason}]
+           (check (str "---\ntype: NewModule\n" fields "---\n\nmodule: vision:ignored:0\n"))) fields))
+  (is (= [] (check (str "---\nmodule: 'vision:flowNexus:0-1' # identity\ntype: NewModule\n---\n\nProse.\n")))))
 
 (deftest historical-books
   (let [read #(slurp (str (fs/path root "test/fixtures/books" %)))]

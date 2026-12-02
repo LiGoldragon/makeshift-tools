@@ -117,17 +117,35 @@
 
 (deftest a-declared-new-module-is-rendered-as-markdown
   (let [{:keys [exit err html]}
-        (build-plain-file (str "---\ndescription: A new module.\ntype: NewModule\n"
+        (build-plain-file (str "---\ndescription: A new module.\ntype: NewModule\nmodule: vision:flow-nexus:0\n"
                                "dependencies: [vision:first:0]\n---\n\n"
-                               "# The whole module\n\n- A list item.\n+ A second item.\n"))]
+                               "# The whole module\n\n- A list item.\n+ A second item.\n\n"
+                               "```yaml\n---\ntype: Example\nmodule: vision:example:0\n---\n```\n"))]
     (is (= 0 exit) err)
     (is (str/includes? html "<meta name=\"page-type\" content=\"NewModule\">"))
     (is (str/includes? html "<div class=\"description-label\">Description</div><p>A new module.</p>"))
-    (is (str/includes? html "<dt>Type</dt><dd><p>NewModule</p></dd>"))
+    (is (not (str/includes? html "<dt>Type</dt>")))
+    (is (not (str/includes? html "<dt>Module</dt>")))
+    (is (not (str/includes? html "vision:flow-nexus:0")))
     (is (str/includes? html "<ul class=\"fm-dependencies\"><li>vision:first:0</li></ul>"))
-    (is (str/includes? html "<h1 class=\"book-title\">The whole module</h1>"))
+    (is (str/includes? html "<title>{ Vision flow-nexus 0 }</title>"))
+    (is (str/includes? html "<h1 class=\"book-title module-head\"><code>{ Vision flow-nexus 0 }</code></h1>"))
+    (is (str/includes? html "<h1>The whole module</h1>"))
     (is (str/includes? html "<ul><li>A list item.</li><li>A second item.</li></ul>"))
+    (is (str/includes? html "<pre><code class=\"language-yaml\">---\ntype: Example\nmodule: vision:example:0\n---</code></pre>"))
+    (is (empty? (.select (org.jsoup.Jsoup/parse html) ".add, .del, .replacement, .proposal, ins, del")))
     (is (= "" err))))
+
+(deftest a-new-module-title-does-not-depend-on-a-body-heading
+  (let [{:keys [exit err html]} (build-plain-file "---\nmodule: vision:flowNexus:0-1\ntype: NewModule\n---\n\nProse.\n")]
+    (is (= 0 exit) err)
+    (is (str/includes? html "<title>{ Vision flowNexus 0-1 }</title>"))
+    (is (str/includes? html "<h1 class=\"book-title module-head\"><code>{ Vision flowNexus 0-1 }</code></h1>"))
+    (is (str/includes? html "<p>Prose.</p>")))
+  (let [{:keys [exit err html]} (build-plain-file "---\ntype: NewModule\n---\n\n# Not a module identity\n")]
+    (is (= 1 exit))
+    (is (str/includes? err "missing-page-module"))
+    (is (nil? html))))
 
 (deftest a-declared-module-edit-needs-no-legacy-heading-or-note
   (let [{:keys [exit err html]}
@@ -137,7 +155,7 @@
     (is (= 0 exit) err)
     (is (str/includes? html "<meta name=\"page-type\" content=\"ModuleEdit\">"))
     (is (str/includes? html "<div class=\"description-label\">Description</div><p>An edited module.</p>"))
-    (is (str/includes? html "<dt>Type</dt><dd><p>ModuleEdit</p></dd>"))
+    (is (not (str/includes? html "<dt>Type</dt>")))
     (is (str/includes? html "<dt>Visibility</dt><dd><p>Listed</p></dd>"))
     (is (str/includes? html "<div class=\"del\"><p>Delete this paragraph.</p>"))
     (is (str/includes? html "<div class=\"add\"><p>Add this paragraph.</p>"))

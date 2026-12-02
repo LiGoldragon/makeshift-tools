@@ -87,14 +87,17 @@
           (and (re-find file-path relative-path)
                (not-any? #(or (= % ".") (= % "..")) (str/split relative-path #"/" -1)))))))
 
+(defn- typed-module-display-name [path]
+  (when-let [[_ kind topic version] (and (re-matches context-module path)
+                                        (re-matches #"([^/]+)/([^/]+)/([^/]+)\.md" path))]
+    (str "{ " (str/capitalize kind) " " topic " " version " }")))
+
 (defn module-display-name
   "The typed module identity displayed on a page. Other files show their path."
   [{:keys [repository path]}]
-  (if-let [[_ kind topic version] (and (re-matches context-repository repository)
-                                      (re-matches context-module path)
-                                      (re-matches #"([^/]+)/([^/]+)/([^/]+)\.md" path))]
-    (str "{ " (str/capitalize kind) " " topic " " version " }")
-    path))
+  (or (when (re-matches context-repository repository)
+        (typed-module-display-name path))
+      path))
 
 (defn module-location-text
   "The source locator: repository and path used for comparison and linking."
@@ -975,12 +978,15 @@
     bytes))
 
 (def ^:private page-type-key #"^(?:type|'type'|\"type\")(?=[ \t:]|\z)")
+(def ^:private page-module-key #"^(?:module|'module'|\"module\")(?=[ \t:]|\z)")
 (def ^:private known-page-types #{"Plain" "NewModule" "ModuleEdit"})
 
-(defn- declared-page-type
-  "Read only the leading front matter. Plain requires a single well-formed
-  discriminator in the spelling the builder reads; an implicit Plain render
-  does not select the Plain checker."
+(defn- control-lines [key-pattern fields]
+  (keep-indexed #(when (re-find key-pattern %2) [(+ %1 2) %2]) fields))
+
+(defn declared-page-controls
+  "Read page controls only in leading front matter. NewModule also names one
+  typed module. An implicit Plain render does not select the Plain checker."
   [lines]
   (when (= "---" (first lines))
     (let [end (first (filter #(re-matches #"---[ \t]*" (lines %)) (range 1 (count lines))))
@@ -988,8 +994,7 @@
           first-field (first (remove #(or (str/blank? %) (str/starts-with? % "# ")) fields))]
       (when (and first-field (or (re-find #"^[A-Za-z_][A-Za-z0-9_ -]*:" first-field)
                                  (re-find page-type-key first-field)))
-        (let [types (keep-indexed #(when (re-find page-type-key %2) [(+ %1 2) %2]) fields)
-              [[number line] [duplicate]] types
+        (let [[[number line] [duplicate]] (control-lines page-type-key fields)
               error (fn [at reason] {:error {:line at :reason reason}})]
           (when number
             (cond
@@ -1000,16 +1005,31 @@
                                             #"type:[ \t]*(?:([A-Za-z][A-Za-z0-9_-]*)|'([^']*)'|\"([^\"]*)\")(?:[ \t]+#.*)?[ \t]*"
                                             line)
                     value (or bare single double)
+                    new-module? (= "NewModule" value)
+                    [[module-number module-line] [duplicate-module]]
+                    (when new-module? (control-lines page-module-key fields))
+                    [_ bare-module single-module double-module]
+                    (when module-line
+                      (re-matches #"module:[ \t]*(?:([^ \t'\"]+)|'([^']*)'|\"([^\"]*)\")(?:[ \t]+#.*)?[ \t]*"
+                                  module-line))
+                    module (or bare-module single-module double-module)
+                    module-title (some-> module module-path typed-module-display-name)
                     parsed (try
                              (yaml/parse-string (str/join "\n" fields)
                                                 :keywords false :allow-duplicate-keys false)
                              (catch Exception _ nil))]
                 (cond
+                  duplicate-module (error duplicate-module "duplicate-page-module")
                   (or (nil? value) (not= value (get parsed "type")))
                   (error number "malformed-page-type")
                   (not (contains? known-page-types value))
                   (error number "unrecognized-page-type")
-                  :else {:type value :body-start (inc end)})))))))))
+                  (and new-module? (nil? module-number))
+                  (error number "missing-page-module")
+                  (and new-module? (or (nil? module-title) (not= module (get parsed "module"))))
+                  (error module-number "invalid-page-module")
+                  :else (cond-> {:type value :body-start (inc end)}
+                          new-module? (assoc :module-title module-title)))))))))))
 
 (defn- markdown-in-plain-fence? [lines]
   (and (not-any? change? lines)
@@ -1022,7 +1042,7 @@
            ;; A paired strike span followed by prose is inline, not a removed row.
            (not (re-find #"^ {0,3}~~\S(?:(?!~~).)*?~~[ \t]*\S" line)))))
 
-(defn- check-plain-page [lines start source-path]
+(defn- check-markdown-page [lines start source-path]
   (let [n (count lines)
         fault (fn [i reason] {:line (inc i) :reason reason})]
     (loop [i start errors []]
@@ -1715,17 +1735,17 @@
      (vec (sort-by :line (:errors @st)))))
 
 (defn check-book
-  "Source text -> vector of {:line n :reason ...}. Explicit Plain checks its
-  Markdown body; all other sources retain the structural proposal checks.
+  "Source text -> vector of {:line n :reason ...}. Explicit Plain and NewModule
+  check their Markdown body; other sources retain the structural proposal checks.
   Options :read-module and :dependency-names supply legacy repository readers;
   :source-path locates SVG data figures."
   ([source] (check-book source {}))
   ([source opts]
    (let [lines (source-lines source)
-         {:keys [type body-start error]} (declared-page-type lines)]
+         {:keys [type body-start error]} (declared-page-controls lines)]
      (cond
        error [error]
-       (= "Plain" type) (check-plain-page lines body-start (:source-path opts))
+       (#{"Plain" "NewModule"} type) (check-markdown-page lines body-start (:source-path opts))
        :else (check-structured-book lines opts)))))
 
 (defn- change-block-end

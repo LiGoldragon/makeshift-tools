@@ -190,12 +190,14 @@
 (deftest front-matter-fields-change-as-prose-beside-an-unchanged-yaml-fence
   (let [path "vision/metadata/0.md"
         before (str "dependencies: [vision:keep:0, vision:old:0]\n"
+                    "type: HiddenBefore\n"
                     "notes: |\n  Keep this line.\n  Old note.\n"
                     "obsolete: Remove this field.\n")
         after (str "dependencies:\n  - vision:keep:0\n  - vision:new:0\n"
+                   "\"type\": HiddenAfter\n"
                    "notes: |\n  Keep this line.\n  New note.\n"
                    "audience: Add this field.\n")
-        example "---\ndependencies: [vision:example:0]\n---"
+        example "---\ntype: FencedExample\ndependencies: [vision:example:0]\n---"
         module (fn [fields] (str "---\n" fields "---\n\n~~~yaml\n" example "\n~~~\n"))
         root (make-root {"psyche-belief" {path (module before)}})
         directory (str (fs/path root "proposal"))]
@@ -210,6 +212,7 @@
                                      "<p>Keep this line.\n<del>Old</del><ins>New</ins> note.</p>")))
         (is (str/includes? html "<dt>Obsolete</dt><dd class=\"diff\"><div class=\"del\"><p>Remove this field.</p>"))
         (is (str/includes? html "<dt>Audience</dt><dd class=\"diff\"><div class=\"add\"><p>Add this field.</p>"))
+        (is (not (re-find #"HiddenBefore|HiddenAfter|<dt>Type</dt>" html)))
         (is (str/includes? html (str "<pre><code class=\"language-yaml\">" example "</code></pre>"))))
       (finally (fs/delete-tree root)))))
 

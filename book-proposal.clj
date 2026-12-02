@@ -421,8 +421,8 @@
   An unrecognised line is kept rather than lost."
   [lines]
   (reduce (fn [fields line]
-            (if-let [[_ key value] (re-matches #"^([A-Za-z_][A-Za-z0-9_ -]*?)[ \t]*:[ \t]*(.*)$" line)]
-              (conj fields {:key key :values [value] :raw [line]})
+            (if-let [[_ key quoted-type value] (re-matches #"^(?:([A-Za-z_][A-Za-z0-9_ -]*?)|('type'|\"type\"))[ \t]*:[ \t]*(.*)$" line)]
+              (conj fields {:key (or key "type") :values [value] :raw [line]})
               (cond
                 (re-find #"^#" line) fields
                 (seq fields) (-> fields
@@ -639,7 +639,7 @@
     {:description (when description
                     (let [text (str/join " " (remove str/blank? (str/split-lines (field-text description))))]
                       (if (str/blank? text) "None" text)))
-     :fields (filterv #(not (identical? description %)) fields)}))
+     :fields (filterv #(and (not (identical? description %)) (not= "type" (:key %))) fields)}))
 
 (defn- prepare-module
   "A module of the manifest read for comparison: the entry, its lines before and after,
