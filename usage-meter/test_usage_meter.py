@@ -317,6 +317,7 @@ class UsageMeterTest(unittest.TestCase):
         parser = ChartElements()
         parser.feed(rendered)
         self.assertFalse({"script", "img", "link", "p", "dl", "iframe"} & {name for name, _ in parser.tags})
+        self.assertEqual(len(parser.attributes("div", "usage-meter-surface")), 1)
         self.assertEqual(len(parser.attributes("article", "subscription")), 2)
         self.assertEqual(len(parser.attributes("svg", "dial")), 2)
         self.assertEqual(len(parser.attributes("svg", "timeline")), 2)
@@ -325,6 +326,15 @@ class UsageMeterTest(unittest.TestCase):
         self.assertEqual(len(parser.attributes("path", "dial-marker")), 1)
         self.assertEqual(rendered.count('class="dial-number absent"'), 1)
         self.assertIn("default-src 'none'", rendered)
+
+    def test_dashboard_skin_owns_its_palette_and_heading_colors(self):
+        rendered = self.called("usage-render.py", input=json.dumps(self.reading())).stdout
+        self.assertIn('.usage-meter-surface{--usage-meter-canvas:', rendered)
+        self.assertIn('.usage-meter-surface{--panel:', rendered)
+        self.assertIn('.usage-meter-surface h1, .usage-meter-surface h2 { margin: 0; color: var(--ink); }', rendered)
+        self.assertIn('.usage-meter-surface .measure strong {\n  color: var(--ink);', rendered)
+        self.assertNotIn(':root{--usage-meter-canvas:', rendered)
+        self.assertNotIn('html { min-height:', rendered)
 
     def test_dashboard_timeline_uses_exact_elapsed_fraction(self):
         report = self.reading()

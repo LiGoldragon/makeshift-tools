@@ -1,4 +1,4 @@
-# Weekly usage meter 0.1.2
+# Weekly usage meter 0.1.3
 
 Two Python 3.10+ commands, no install, service, or polling. Run them from this directory:
 
@@ -77,7 +77,11 @@ The configuration's `presentation` section names a local stylesheet and supplies
 colours, per-subscription accents, the chart's geometry and its short labels.
 The stylesheet controls layout, type, and size. Copy it beside a local config
 or set its path explicitly. The renderer embeds it without fetching anything;
-external CSS resources and markup are not accepted.
+external CSS resources and markup are not accepted. The shipped skin scopes
+its palette, typography, and styles to the dashboard surface; the document can
+also be embedded in a host page. When mounted directly inside the host body,
+its outer HTML/body spacing is reset and the viewport gutter matches the
+dashboard canvas.
 
 The gauge compares the last observed spend with even pace at the report time.
 The timeline scales from the weekly start to reset, with “now” frozen as of the

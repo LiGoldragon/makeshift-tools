@@ -119,9 +119,11 @@ class Presentation:
             raise ValueError("invalid dashboard display precision")
         self.geometry = Geometry(fields["geometry"])
         self.style = stylesheet(configured_path(config_directory, fields["stylesheet"]))
-        self.theme = css_tokens(fields["colors"], r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
-        self.palettes = {key: css_tokens(palette, r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
-                         for key, palette in fields["palettes"].items()}
+        hex_color = r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"
+        colors = fields["colors"].copy()
+        self.canvas = css_tokens({"usage-meter-canvas": colors.pop("canvas")}, hex_color)
+        self.theme = css_tokens(colors, hex_color)
+        self.palettes = {key: css_tokens(palette, hex_color) for key, palette in fields["palettes"].items()}
         self.ticks = fields["timeline_intervals"]
         if type(self.ticks) is not int or not 1 <= self.ticks <= 31:
             raise ValueError("invalid dashboard timeline interval count")
@@ -321,12 +323,13 @@ class Presentation:
             '<!doctype html>\n<html lang="' + self.label("language") + '"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
-            f'<title>{title}</title><style>:root{{{self.theme}}}\n{self.style}</style></head>'
-            '<body><main class="dashboard"><header class="masthead">'
+            f'<title>{title}</title><style>html:has(> body > .usage-meter-surface),'
+            f'.usage-meter-surface{{{self.canvas}}}\n.usage-meter-surface{{{self.theme}}}\n{self.style}</style></head>'
+            '<body><div class="usage-meter-surface"><main class="dashboard"><header class="masthead">'
             f'<div><div class="mast-kicker">{glyph("mast")}{self.label("kicker")}</div><h1>{title}</h1></div>'
             f'<div class="stamp"><span class="stat-label">{self.label("as_of")}</span>'
             f'<strong>{escape(self.date(stamp, "stamp"))}</strong></div>'
-            f'</header><div class="panels">{panels}</div></main></body></html>'
+            f'</header><div class="panels">{panels}</div></main></div></body></html>'
         )
 
 
