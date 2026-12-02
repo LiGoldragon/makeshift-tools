@@ -7,6 +7,7 @@
             [cheshire.core :as json]
             [clojure.data.xml :as xml]
             [clojure.string :as str]
+            [clj-yaml.core :as yaml]
             [babashka.fs :as fs]))
 
 (def subtitle-models ["Fable" "Opus" "Sonnet" "Haiku" "Astra" "Sol" "Luna" "Terra"])
@@ -973,16 +974,96 @@
     (when-not (svg-document? bytes) (refuse "data-figure-invalid-svg"))
     bytes))
 
-(defn check-book
-  "Source text -> vector of {:line n :reason \"...\"}. Option :read-module is
-  (fn [repository path]) -> file text; it throws when the module is unavailable.
-  Option :dependency-names is a zero-argument reader of the registry ID set.
-  Option :source-path locates SVG data figures beside the source file or inside the proposal directory."
-  ([source] (check-book source {}))
-  ([source {:keys [read-module dependency-names source-path]
-            :or {read-module read-context-module dependency-names registry-dependency-names}}]
-   (let [lines (vec (str/split (str/replace source "\r\n" "\n") #"\n" -1))
-         st (atom {:errors [] :fence nil :section nil :in-comment false :container nil :plain nil
+(def ^:private page-type-key #"^(?:type|'type'|\"type\")(?=[ \t:]|\z)")
+(def ^:private known-page-types #{"Plain" "NewModule" "ModuleEdit"})
+
+(defn- declared-page-type
+  "Read only the leading front matter. Plain requires a single well-formed
+  discriminator in the spelling the builder reads; an implicit Plain render
+  does not select the Plain checker."
+  [lines]
+  (when (= "---" (first lines))
+    (let [end (first (filter #(re-matches #"---[ \t]*" (lines %)) (range 1 (count lines))))
+          fields (subvec lines 1 (or end (count lines)))
+          first-field (first (remove #(or (str/blank? %) (str/starts-with? % "# ")) fields))]
+      (when (and first-field (or (re-find #"^[A-Za-z_][A-Za-z0-9_ -]*:" first-field)
+                                 (re-find page-type-key first-field)))
+        (let [types (keep-indexed #(when (re-find page-type-key %2) [(+ %1 2) %2]) fields)
+              [[number line] [duplicate]] types
+              error (fn [at reason] {:error {:line at :reason reason}})]
+          (when number
+            (cond
+              (nil? end) (error 1 "unclosed-page-front-matter")
+              duplicate (error duplicate "duplicate-page-type")
+              :else
+              (let [[_ bare single double] (re-matches
+                                            #"type:[ \t]*(?:([A-Za-z][A-Za-z0-9_-]*)|'([^']*)'|\"([^\"]*)\")(?:[ \t]+#.*)?[ \t]*"
+                                            line)
+                    value (or bare single double)
+                    parsed (try
+                             (yaml/parse-string (str/join "\n" fields)
+                                                :keywords false :allow-duplicate-keys false)
+                             (catch Exception _ nil))]
+                (cond
+                  (or (nil? value) (not= value (get parsed "type")))
+                  (error number "malformed-page-type")
+                  (not (contains? known-page-types value))
+                  (error number "unrecognized-page-type")
+                  :else {:type value :body-start (inc end)})))))))))
+
+(defn- markdown-in-plain-fence? [lines]
+  (and (not-any? change? lines)
+       (not-any? #(re-find #"^- \S" %) lines)
+       (some #(re-find #"^#{1,6} \S" %) lines)))
+
+(defn- legacy-structural-row? [line]
+  (or (re-find #"^ {0,3}━{3,}" line)
+      (and (re-find #"^ {0,3}~~(?!~)" line)
+           ;; A paired strike span followed by prose is inline, not a removed row.
+           (not (re-find #"^ {0,3}~~\S(?:(?!~~).)*?~~[ \t]*\S" line)))))
+
+(defn- check-plain-page [lines start source-path]
+  (let [n (count lines)
+        fault (fn [i reason] {:line (inc i) :reason reason})]
+    (loop [i start errors []]
+      (if (= i n)
+        errors
+        (let [line (lines i)
+              [_ fence language] (re-matches #"^ {0,3}(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)
+              figure (data-figure-line line)]
+          (cond
+            fence
+            (if-let [close (fence-close-index lines i n (subs fence 0 1) (count fence))]
+              (recur (inc close)
+                     (cond-> errors
+                       (and (#{"text" "txt" "prose" ""} (str/lower-case language))
+                            (markdown-in-plain-fence? (subvec lines (inc i) close)))
+                       (conj (fault i "markdown-in-code-block"))))
+              (conj errors (fault i "unclosed-code-fence")))
+
+            (re-matches #"::: comment(?:\s+.*)?" line)
+            (if-let [close (first (filter #(= ":::" (str/trimr (lines %))) (range (inc i) n)))]
+              (recur (inc close) errors)
+              (conj errors (fault i "unclosed-comment-container")))
+
+            (legacy-structural-row? line)
+            (recur (inc i) (conj errors (fault i "unsupported-legacy-structural-row")))
+
+            (re-find #"^ {0,3}>" line)
+            (recur (inc i) (conj errors (fault i "quote-block-in-book")))
+
+            (and figure (not (:sign figure)))
+            (recur (inc i)
+                   (try (read-data-figure source-path figure) errors
+                        (catch clojure.lang.ExceptionInfo e
+                          (conj errors (fault i (:reason (ex-data e)))))))
+
+            :else (recur (inc i) errors)))))))
+
+(defn- check-structured-book [lines {:keys [read-module dependency-names source-path]
+                                     :or {read-module read-context-module
+                                          dependency-names registry-dependency-names}}]
+   (let [st (atom {:errors [] :fence nil :section nil :in-comment false :container nil :plain nil
                    :proposals 0 :title false :presentation false :kind "Proposal" :signature nil :shown #{}})
          module-cache (atom {})
          dependency-registry (delay (dependency-names))
@@ -1371,9 +1452,7 @@
              ;; Markdown is never shown in a code block: an unsigned plain-text fence
              ;; is built as <pre>, so Markdown headings in it would show as code.
              (do (when (and (:plain fence)
-                            (not-any? change? (:lines fence))
-                            (not-any? #(re-find #"^- \S" %) (:lines fence))
-                            (some #(re-find #"^#{1,6} \S" %) (:lines fence)))
+                            (markdown-in-plain-fence? (:lines fence)))
                    (err! (:line fence) "markdown-in-code-block"))
                  (when (and (= "mermaid" (:language fence))
                             (some signed-fence-line? (:lines fence))
@@ -1633,7 +1712,21 @@
        (err! (:line c) (str "unclosed-" (name (:kind c)) "-container")))
      (when (and (zero? (:proposals @st)) (not= "Account" (:kind @st)) (not module-review?)) (err! 1 "missing-proposal"))
      (when-let [f (:fence @st)] (err! (:line f) "unclosed-code-fence"))
-     (vec (sort-by :line (:errors @st))))))
+     (vec (sort-by :line (:errors @st)))))
+
+(defn check-book
+  "Source text -> vector of {:line n :reason ...}. Explicit Plain checks its
+  Markdown body; all other sources retain the structural proposal checks.
+  Options :read-module and :dependency-names supply legacy repository readers;
+  :source-path locates SVG data figures."
+  ([source] (check-book source {}))
+  ([source opts]
+   (let [lines (source-lines source)
+         {:keys [type body-start error]} (declared-page-type lines)]
+     (cond
+       error [error]
+       (= "Plain" type) (check-plain-page lines body-start (:source-path opts))
+       :else (check-structured-book lines opts)))))
 
 (defn- change-block-end
   "The end offset of a change div, code line or table row, including nested spans."

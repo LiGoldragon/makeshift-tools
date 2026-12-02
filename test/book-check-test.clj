@@ -147,6 +147,55 @@
       (let [r (run file file)] (is (= 2 (:exit r))) (is (= "" (:out r))))
       (finally (fs/delete-tree dir)))))
 
+(def plain-header "---\ntype: Plain\n---\n")
+
+(deftest explicit-plain-checks-markdown-without-proposal-structure
+  (let [source (str "---\ndescription: Notes for the book.\ntype: \"Plain\" # declared\n---\n"
+                    "# Notes\n\nA normal paragraph with `~~` and `━━━`, and ~~some words~~ in a sentence.\n"
+                    "~~Old wording~~ remains an inline example.\n\n"
+                    "## Proposal headings can be examples\n\n- One\n+ Two\n1. Three\n\n"
+                    "~~~text\n~~Literal fenced example~~\n━━━━━━\n~~~\n\n"
+                    "```markdown\n---\ntype: Unknown\n---\n## Fenced heading\n```\n")]
+    (is (= [] (check source {:read-module throwing :dependency-names throwing})))
+    (is (= [] (check (str/replace source "\n" "\r\n"))))))
+
+(deftest unsupported-structural-rows-are-not-made-plain
+  (doseq [row ["~~Removed row.~~" "  ~~" "━━━━━━"]]
+    (is (= [{:line 5 :reason "unsupported-legacy-structural-row"}]
+           (check (str plain-header "# Notes\n" row "\n")))
+        row)
+    (is (some #{"missing-proposal"} (reasons (str "# Notes\n" row "\n"))) row)))
+
+(deftest plain-keeps-non-proposal-lint
+  (doseq [[body reason] [["~~~text\nLiteral without a close.\n" "unclosed-code-fence"]
+                         ["> A block quote.\n" "quote-block-in-book"]
+                         ["~~~text\n## Prose presented as code\n~~~\n" "markdown-in-code-block"]
+                         ["::: comment\nUnclosed author note.\n" "unclosed-comment-container"]
+                         ["![](https://example.invalid/chart.svg)\n" "data-figure-sibling-svg-required"]]]
+    (is (= [{:line 4 :reason reason}]
+           (check (str plain-header body) {:source-path (fs/path root "page.md")}))))
+  (is (= [] (check (str plain-header "::: comment\n~~Hidden~~\n━━━━━━\n:::\n\nVisible prose.\n")))))
+
+(deftest only-an-exact-leading-plain-discriminator-selects-plain
+  (doseq [[header line reason]
+          [["type:\n" 2 "malformed-page-type"]
+           ["type Plain\n" 2 "malformed-page-type"]
+           ["type: [Plain]\n" 2 "malformed-page-type"]
+           ["type: Plain\n  trailing value\n" 2 "malformed-page-type"]
+           ["type: Plain\n\"type\": Plain\n" 3 "duplicate-page-type"]
+           ["type: Future\n" 2 "unrecognized-page-type"]]]
+    (is (= [{:line line :reason reason}]
+           (check (str "---\n" header "---\n\nStandalone prose.\n"))) header))
+  (is (= [{:line 1 :reason "unclosed-page-front-matter"}]
+         (check "---\ndescription: Notes.\ntype: Plain\n")))
+  (doseq [source ["Presentation.{ Notes.1 }\n\n# Notes\n\nStandalone prose.\n"
+                  "---\ntype: NewModule\n---\n\nStandalone prose.\n"
+                  "---\ntype: ModuleEdit\n---\n\nStandalone prose.\n"
+                  "# Notes\n\n```yaml\n---\ntype: Plain\n---\n```\n\nStandalone prose.\n"]]
+    (is (some #{"missing-proposal"} (reasons source)) source))
+  (is (= [] (check good)))
+  (is (= ["no-change-in-proposal"] (reasons (str/replace good "+ Use the supported route.\n" "")))))
+
 (deftest historical-books
   (let [read #(slurp (str (fs/path root "test/fixtures/books" %)))]
     (is (seq (check (read "02-chronos-golden-example-2.md"))))
