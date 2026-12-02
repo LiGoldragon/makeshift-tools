@@ -1,0 +1,103 @@
+{
+  "policy": {
+    "spend_by_hours": 24,
+    "near_reset_hours": 24,
+    "credit_alert_minutes": 60,
+    "maximum_age_seconds": 1800,
+    "pace_tolerance_points": 1
+  },
+  "subscriptions": [
+    {
+      "key": "claude",
+      "label": "Claude",
+      "source": {
+        "kind": "sanitized_snapshot",
+        "subscription": "claude",
+        "path": null
+      },
+      "windows": [
+        {"key": "week", "label": "Weekly quota (all models)", "duration_minutes": 10080},
+        {"key": "fable-week", "label": "Fable weekly cap (where applicable)", "duration_minutes": 10080}
+      ]
+    },
+    {
+      "key": "codex",
+      "label": "Codex",
+      "source": {
+        "kind": "codex_rate_limits",
+        "command": ["../codex-usage", "--json", "--codex", "codex"],
+        "timeout_seconds": 30,
+        "bucket": "codex",
+        "accept_legacy_bucket": true
+      },
+      "windows": [
+        {"key": "week", "label": "Weekly quota", "duration_minutes": 10080}
+      ]
+    }
+  ],
+  "presentation": {
+    "time_zone": "America/Mexico_City",
+    "timestamp_format": "%Y-%m-%d %H:%M:%S %Z",
+    "decimal_places": 1,
+    "text": {
+      "title": "Weekly subscription usage",
+      "report_stamp": "As of {timestamp}. Each subscription has its own allowance; scoped caps are not added to it.",
+      "observed_at": "Observation time",
+      "access": "Included usage allowed at observation",
+      "included_allowed": "Yes",
+      "included_blocked": "No — the provider reports included usage is blocked. Unused quota shown below is not necessarily spendable.",
+      "current": "Current observation.",
+      "stale": "Stale observation: values shown are historical, not a current status or pace.",
+      "clock_mismatch": "Observation timestamp is later than the report clock. Current pace is unknown.",
+      "unavailable": "Not read. Usage is unknown.",
+      "source_not_configured": "No authorized read-only observation configured. Supply a sanitized, timestamped snapshot from the provider’s Usage screen or an authorized read-only export.",
+      "source_failed": "The configured usage source did not return a reading.",
+      "source_timeout": "The configured usage query timed out.",
+      "source_invalid": "The usage source returned an invalid observation.",
+      "not_reported": "This weekly window was not identified in the source.",
+      "reset_passed": "The recorded reset has passed. These values are from an older window.",
+      "window_unverified": "The observation could not be placed within this reset window.",
+      "usage_unknown": "Spent quota was not reported or could not be validated.",
+      "met": "The reported allowance was fully used.",
+      "passed": "The spend-by target has passed. Time remaining to the actual reset is separate.",
+      "near_reset": "Reset is near. Unused quota does not carry forward. If it is still spendable, prioritize work already worth doing.",
+      "spent": "Spent at observation",
+      "remaining": "Unused at observation",
+      "resets_at": "Weekly reset",
+      "time_left": "Time left as of report",
+      "even_reference": "Even pace to reset at observation",
+      "rate_to_reset": "Average needed to use the remainder by reset",
+      "spend_by": "Configured spend-by deadline",
+      "target_reference": "Spend-by pace at observation",
+      "rate_to_target": "Average needed to use the remainder by spend-by",
+      "percentage": "{value:.{precision}f}%",
+      "signed_points": "{value:+.{precision}f} pp",
+      "comparison": "{expected} expected; {delta} ({standing})",
+      "ahead": "spending faster",
+      "behind": "spending slower",
+      "on_pace": "on pace",
+      "daily_points": "{value:.{precision}f} pp per 24 h",
+      "days_hours": "{days} d {hours} h",
+      "hours_minutes": "{hours} h {minutes} min",
+      "less_than_minute": "<1 min",
+      "unknown": "Unknown",
+      "reset_credits": "Reset credits (separate from weekly rollover)",
+      "credit_count": "{count} available at observation",
+      "credits_complete": "Reported count and expiry details agree.",
+      "credits_partial": "Expiry details are incomplete; an earlier deadline may not be listed.",
+      "credits_unverified": "Total count was not reported; an earlier deadline may not be listed.",
+      "credits_inconsistent": "Count and details disagree; do not rely on the ordering.",
+      "credits_unknown": "Availability and deadlines were not reported.",
+      "credits_recheck": "Recheck the provider before relying on these deadlines.",
+      "expiry_passed": "reported deadline has passed",
+      "expiry_near": "within the configured expiry alert window",
+      "expiry_no_expiry": "No expiry reported by source (explicit non-expiring credit)",
+      "expiry_unknown": "Expiry unknown",
+      "chart_start": "Week start",
+      "chart_observation": "Observation",
+      "chart_reset": "Weekly reset",
+      "chart_quota": "Quota spent (%)",
+      "chart_caption": "Bar: the one observed usage sample. Line: even pace to reset. Milestones are not spaced to scale. The spend-by deadline is listed separately."
+    }
+  }
+}

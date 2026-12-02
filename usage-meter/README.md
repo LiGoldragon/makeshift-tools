@@ -1,0 +1,82 @@
+# Weekly usage meter 0.1.0
+
+Two Python 3.10+ commands, no install, service, or polling. Run them from this directory:
+
+```sh
+python3 -B usage-read.py --config usage-meter.example.json > observed.json
+python3 -B usage-render.py --config usage-meter.example.json < observed.json > charts.html
+```
+
+The paths after shell redirection are yours to choose. Use a private directory: even
+sanitized usage can be private. The renderer emits an HTML fragment with escaped
+`<pre class="mermaid">` chart source, not SVG, scripts, styles, or a publishing call.
+Use a page whose runtime already loads Mermaid (verified with 11.16.1).
+
+## Configuration and sources
+
+Copy the example to choose the subscription roster, labels, trusted read-only
+commands, deadlines, thresholds, snapshot freshness, local time zone, and text.
+Reader source paths and the command working directory are relative to the
+configuration file (unless absolute). The example expects the existing
+`../codex-usage` and a plain Codex executable on PATH. If `codex` there is a
+remote-control wrapper, configure the plain executable as the argument to
+`--codex`. Do not use a redemption helper, an arbitrary downloaded shim, or an
+untrusted configuration.
+
+- **Codex:** uses the existing `codex-usage --json` helper, which requests
+  `account/rateLimits/read`. It selects the configured bucket and identifies
+  the weekly window by duration, whether in primary or secondary. The provider's
+  included-usage allowance flag, weekly utilization, and reset-credit metadata
+  are separate facts. Helper stderr and raw response are never output or saved.
+- **Claude:** `path: null` reports unknown. This prototype does not open
+  credentials or ask Energy to refresh provider state. An authorized source or
+  user can supply a timestamped, scrubbed observation from Claude's
+  [Settings → Usage](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work);
+  that screen [also shows limit reset expiries](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset).
+  Give scope labels only when evidenced; omit unknown credits and allowance
+  rather than claiming zero or guessing from an extra-usage balance.
+- An installed client does not prove a separate subscription. Do not combine
+  accounts or add scoped caps to a shared weekly window.
+
+Example Claude observation (synthetic timestamps; Unix seconds, percentage of the
+named window). Configure `source.path` to read it. A credit entry has
+`expires_at` (or `"expiry": "no_expiry"` if explicitly non-expiring); no credit
+identifiers or account details belong in the observation.
+
+```json
+{
+  "schema": "usage-observation/v1",
+  "subscription": "claude",
+  "observed_at": 1796000000,
+  "windows": {
+    "week": {"spent_pct": 28.5, "resets_at": 1796300000},
+    "fable-week": {"spent_pct": 11, "resets_at": 1796300000}
+  },
+  "credits": {"available_count": 1, "available": [{"expires_at": 1796400000}]}
+}
+```
+
+## What a reading means
+
+The versioned JSON handoff `usage-meter/v1` contains an array of subscriptions
+and a report timestamp. A null field means unknown or inapplicable; state and
+finding explain why. Credit counts and expiries are as observed, can be incomplete,
+and never include reset IDs. A failed or stale source does not stand in for a
+current balance. The chart is one actual bar with an even reference line, not
+usage history; its three labeled milestones are categorical, not time-scaled.
+
+For each weekly window, the start is the reported reset minus the configured
+duration. Even expected spend is the percentage of the window elapsed at the
+observation, and signed delta is actual minus expected in percentage points.
+The independent spend-by target (24 hours before reset in the example) reaches
+100% earlier. Rates divide unused percentage points by 24-hour days left as
+of the report; they are planning rates, not predictions or spending authority.
+The target rate is unknown after the target passes; a blocked or stale
+observation does not produce a rate. Dates are shown in the configured zone;
+elapsed time uses real seconds rather than calendar-day boundaries.
+
+Run fixtures without any provider access:
+
+```sh
+python3 -B -m unittest -v
+```
