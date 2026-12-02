@@ -24,7 +24,7 @@
 (defn- write-proposal! [directory kind state body]
   (write-text! (fs/path directory "manifest.datom")
                (book-proposal/manifest-text
-                {:title "DrawnFigures.1" :kind kind :creator "Sol" :drawer "Luna"
+                {:title "DrawnFigures.1" :kind kind :creator "Sol"
                  :entries [(cond-> {:state state :repository repository :path module-path}
                              (= :changed state) (assoc :revision revision))]}))
   (write-text! (fs/path directory repository module-path) (str front-matter body)))
@@ -35,36 +35,29 @@
                      :extra-env {"BOOK_NOTICE_CONFIGURATION"
                                  (str (fs/path tools "test/refusal-notice-off.datom"))}}))
 
-(deftest an-undrawn-manifest-is-reported-but-can-be-published
+(deftest legacy-drawer-manifest-is-accepted-with-creator-only-signature
   (fs/with-temp-dir [directory {}]
     (write-proposal! directory "Proposal" :new "Opening.\n")
+    ;; Recreate the legacy five-field drawer-bearing manifest; its slot has no effect.
+    (spit (str (fs/path directory "manifest.datom"))
+          (str/replace (slurp (str (fs/path directory "manifest.datom"))) "Proposal Sol\n[" "Proposal Sol Some.Luna\n["))
     (let [manifest (fs/path directory "manifest.datom")
           out (fs/path directory "book.html")
-          undrawn (str/replace (slurp (str manifest)) " Some.Luna" " None")]
-      (write-text! manifest undrawn)
-      (is (str/includes? (:out (cli "book-tools" "source" directory)) "Created by Sol.\n"))
-      (is (= 0 (:exit (cli "book-tools" "figures" directory (fs/path directory "figures")))))
-      (let [check (cli "book-check" directory)
-            build (cli "book-build" directory out)]
-        (is (= 1 (:exit check)))
-        (is (= 0 (:exit build)) (:err build))
-        (doseq [result [check build]]
-          (is (str/includes? (:err result) "manifest-without-drawer")))
-        (is (fs/exists? out)))
-      (is (= 1 (:exit (cli "book-tools" "drawer" directory "Nobody"))))
-      (is (= undrawn (slurp (str manifest))))
-      (is (= 0 (:exit (cli "book-tools" "drawer" directory "Terra"))))
+          source (cli "book-tools" "source" directory)]
+      (is (str/includes? (:out source) "Created by Sol.\n"))
+      (is (not (str/includes? (:out source) "Drawn by")))
+      (is (= 0 (:exit (cli "book-check" directory))))
       (is (= 0 (:exit (cli "book-build" directory out))))
-      (is (= 0 (:exit (cli "book-check" directory out))))
       (let [html (slurp (str out))]
-        (is (str/includes? html "Created by Sol. Drawn by Terra."))
-        (doseq [[from to reason] [["Drawn by Terra." "Drawn by Haiku." "publication-signature-mismatch"]
-                                  ["{ Vision figures 0 }" "psyche-belief › vision/figures/0.md" "publication-module-headings-mismatch"]
-                                  ["<title>DrawnFigures.1" "<title>Other.1" "publication-title-mismatch"]]]
-          (write-text! out (str/replace html from to))
-          (is (str/includes? (:err (cli "book-check" directory out)) reason))))
-      (write-text! manifest (str/replace (slurp (str manifest)) "DrawnFigures.1" "Drawn figures"))
-      (is (str/includes? (:err (cli "book-check" directory)) "manifest-presentation-name-invalid")))))
+        (is (str/includes? html "Created by Sol."))
+        (is (not (str/includes? html "Drawn by")))
+        ;; The publication proof is bound to its creator, not the retired drawer.
+        (write-text! out (str/replace html "Created by Sol." "Created by Haiku."))
+        (is (str/includes? (:err (cli "book-check" directory out)) "publication-signature-mismatch")))
+      ;; A legacy drawer field is ignored rather than affecting publication identity.
+      (write-text! manifest (str/replace (slurp (str manifest)) "Some.Luna" "Some.Nobody"))
+      (is (= 0 (:exit (cli "book-check" directory))) "an unrecognized legacy credit is ignored")
+      (is (not (str/includes? (:out (cli "book-tools" "source" directory)) "Drawn by"))))))
 
 (deftest two-images-in-the-new-module-margin
   (fs/with-temp-dir [directory {}]
@@ -203,7 +196,7 @@
 (deftest revised-new-module-compares-source-and-assets-across-snapshots
   (fs/with-temp-dir [before {}]
     (fs/with-temp-dir [after {}]
-      (let [opening "## First\n\n![First](first.png)\n\n## Middle\n\n"
+      (let [opening "## First\n\n![First](first.png)\n\n```text\n![Ghost](missing.png)\n```\n\n## Middle\n\n"
             ending "\n\n## Last\n\n![Last](last.png)\n"
             prior {:directory (str before)}
             location (str repository " › " module-path)]
@@ -253,7 +246,6 @@
            ["Proposal" "![Picture](sub/figure.png)" "proposal-image-root-png-required" nil]
            ["Proposal" "![Picture](https://example.org/figure.png)" "proposal-image-root-png-required" nil]
            ["Proposal" "In a paragraph ![Picture](figure.png)." "proposal-image-placement-unsupported" nil]
-           ["Proposal" "```text\n![Picture](figure.png)\n```" "proposal-image-placement-unsupported" nil]
            ["Review" "![Picture](figure.png)" "proposal-image-placement-unsupported" nil]]]
     (testing body
       (fs/with-temp-dir [directory {}]
@@ -267,6 +259,39 @@
           (let [html (slurp (str out))]
             (is (str/includes? html "Picture"))
             (is (not (str/includes? html "data:image/png")))))))))
+
+(deftest image-syntax-inside-an-ethos-fence-is-literal-not-an-asset
+  (fs/with-temp-dir [directory {}]
+    (let [body (str "Opening.\n\n![Real image](real.png)\n\n"
+                    "```ethos sketch\nLibrary\n[]\n"
+                    "; Literal operators: drain![ value ] and expand![ value ].\n"
+                    "; Literal image syntax: ![Witness](real.png).\n"
+                    "[]\n[]\n````\n\n~~~text\n![Real image](real.png)\n~~~\n")
+          out (fs/path directory "book.html")]
+      (write-proposal! directory "Proposal" :new body)
+      (write-png! directory "real.png" first-png)
+      (let [source (:out (cli "book-tools" "source" directory))
+            check (cli "book-check" directory)
+            build (cli "book-build" directory out)
+            html (when (fs/exists? out) (slurp (str out)))
+            doc (org.jsoup.Jsoup/parse (or html ""))
+            code (str/join "\n" (map #(.wholeText %) (.select doc "pre code")))
+            artifact-check (when html (cli "book-check" directory out))
+            {:keys [images slots]} (#'book-build/probe-directory directory directory nil)]
+        (is (str/includes? source "drain![ value ]"))
+        (is (str/includes? source "expand![ value ]"))
+        (is (str/includes? source "![Witness](real.png)"))
+        (is (= 0 (:exit check)) (:err check))
+        (is (= 0 (:exit build)) (:err build))
+        (is (= 0 (:exit artifact-check)) (:err artifact-check))
+        (is (= 1 (count images)) "only the standalone outside image is a proposal image")
+        (is (empty? (book-check/check-proposal-artifact images slots html)))
+        (is (= ["Real image"] (mapv #(.attr % "alt") (.select doc "img"))))
+        (is (str/includes? html (str "data:image/png;base64," first-png)))
+        (is (str/includes? code "drain![ value ]"))
+        (is (str/includes? code "expand![ value ]"))
+        (is (str/includes? code "![Witness](real.png)"))
+        (is (str/includes? (.text doc) "![Real image](real.png)") "even the identical reference remains literal in a text fence")))))
 
 (deftest projected-image-line-alone-is-published-as-authored-text
   (fs/with-temp-dir [directory {}]

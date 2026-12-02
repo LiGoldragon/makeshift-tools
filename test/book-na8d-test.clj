@@ -7,45 +7,13 @@
 (def tools-dir (str (fs/parent (fs/parent (fs/absolutize *file*)))))
 (load-file (str (fs/path tools-dir "book-build.clj")))
 
-(defn with-figures [figures f]
-  (let [dir (fs/create-temp-dir)]
-    (try
-      (doseq [[name body] figures] (spit (str (fs/path dir name)) body))
-      (binding [book-build/*figures-dir* (str dir)
-                book-build/*ethos-check* (constantly nil)]
-        (f))
-      (finally (fs/delete-tree dir)))))
-
-(def svg
-  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><text>figure</text></svg>")
-
-(deftest fenced-ethos-keeps-drain-vector-literal
-  (let [html (binding [book-build/*ethos-check* (constantly nil)]
-               (book-build/render-edit
-                "# Fixture\n\n## psyche-belief › vision/x.md\n\n```ethos\ndrain![ ⟦String⟧ ]\n```\n"
-                ""))]
-    (is (and (str/includes? html "drain") (str/includes? html "⟦String⟧")))))
-
-(deftest missing-mermaid-uses-explicit-fenced-code-fallback
-  ;; A missing numbered figure must not make the fallback code path disappear:
-  ;; a fenced text rendering remains visible and does not request fig-1.svg.
-  (let [html (binding [book-build/*ethos-check* (constantly nil)]
-               (book-build/render-edit "# Fixture\n\n```text\nflowchart LR\n    a --> b\n```\n" ""))]
-    (is (str/includes? html "flowchart LR"))
+(deftest mermaid-source-is-escaped-readable-literal
+  (let [source "# Fixture\n\n```mermaid\nflowchart LR\n    a --> b < c\n```\n"
+        html (binding [book-build/*ethos-check* (constantly nil)]
+               (book-build/render-edit source ""))]
+    (is (str/includes? html "<pre class=\"mermaid\">flowchart LR\n    a --&gt; b &lt; c</pre>"))
+    (is (not (str/includes? html "<svg")))
     (is (not (str/includes? html "fig-1.svg")))))
-
-(deftest mixed-mermaid-replacement-preserves-both-sides
-  (let [source (str "# Fixture\n\n### Proposal 1: Figure · repo › x.md\n\n"
-                    "```mermaid\n"
-                    "  flowchart LR\n"
-                    "-     old[old] --> end[end]\n"
-                    "+     new[new] --> end[end]\n"
-                    "```\n")
-        html (with-figures {"fig-1.svg" svg "fig-2.svg" svg}
-               #(book-build/render-edit source ""))]
-    (is (= 2 (count (re-seq #"class=\"figure\"" html))))
-    (is (str/includes? html "figmark fig-del"))
-    (is (str/includes? html "figmark fig-add"))))
 
 (deftest plain-source-publishes-without-module-or-figure
   (let [html (binding [book-build/*ethos-check* (constantly nil)]
@@ -198,18 +166,17 @@
     (is (not (str/includes? html "An open private note.")))
     (is (str/includes? err "unclosed comment"))))
 
-(deftest composite-fixture-keeps-all-four-visible
-  (let [source (str "# Composite\n\n"
-                    "Plain source.\n\n"
-                    "## psyche-belief › vision/x.md\n\n"
-                    "```ethos\ndrain![ ⟦String⟧ ]\n```\n\n"
-                    "```text\nflowchart LR\n    fallback --> visible\n```\n\n"
-                    "### Proposal 1: Figure · repo › x.md\n\n"
+(deftest changed-mermaid-source-retains-figmark-margins
+  (let [source (str "# Fixture\n\n### Proposal 1: Figure · repo › x.md\n\n"
                     "```mermaid\n  flowchart LR\n-     old[old] --> end[end]\n+     new[new] --> end[end]\n```\n")
-        html (with-figures {"fig-1.svg" svg "fig-2.svg" svg}
-               #(book-build/render-edit source ""))]
-    (doseq [needle ["Plain source." "drain" "⟦String⟧" "flowchart LR" "figmark fig-del" "figmark fig-add"]]
-      (is (str/includes? html needle) needle))))
+        html (binding [book-build/*ethos-check* (constantly nil)]
+               (book-build/render-edit source ""))]
+    (is (str/includes? html "figmark fig-del"))
+    (is (str/includes? html "figmark fig-add"))
+    (is (str/includes? html "<pre class=\"mermaid\">"))
+    (is (= ["flowchart LR\n    old[old] --> end[end]" "flowchart LR\n    new[new] --> end[end]"]
+           (book-check/mermaid-sources html)))
+    (is (not (str/includes? html "<svg")))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (let [{:keys [fail error]} (run-tests 'book-na8d-test)]

@@ -64,7 +64,11 @@
                             {:state :new :repository "mind-belief" :path "knowledge/b/0.md"}
                             {:state :removed :repository "psyche-belief" :path "vision/c/0.md" :revision (apply str (repeat 40 "b"))}]}]
     (is (= manifest (book-proposal/read-manifest (book-proposal/manifest-text manifest))) "it reads back as written")
-    (is (str/starts-with? (book-proposal/manifest-text manifest) "Manifest.{ «ATitle.1» Review Luna None\n"))
+    (let [canonical (book-proposal/manifest-text manifest)
+          legacy (str/replace canonical " Review Luna\n[" " Review Luna Some.Nobody\n[")]
+      (is (str/starts-with? canonical "Manifest.{ «ATitle.1» Review Luna\n["))
+      (is (not (str/includes? canonical "None")))
+      (is (= manifest (book-proposal/read-manifest legacy)) "the arbitrary obsolete slot is ignored"))
     (doseq [bad ["" "Manifest.{ «T» Essay Luna [ ] }" "Manifest.{ «T» Proposal Luna [ Changed.{ «r» «p» } ] }"
                  "Manifest.{ «T» Proposal Luna [ New.{ «r» «p» «x» } ] }" "Other.{ «T» Proposal Luna [ ] }"
                  "Manifest.{ «T» Proposal [ ] }" "Manifest.{ «T» Proposal Nobody [ ] }"]]
@@ -142,7 +146,6 @@
         fresh (copy-file directory "psyche-belief" "vision/fresh/0.md")]
     (write-text fresh "---\ndescription: Fresh.\n---\n\n# Fresh\n\nNew text.\n")
     (is (= [:changed :new :removed] (map :state (:entries (book-proposal/read-directory-manifest directory)))))
-    (book-proposal/set-drawer! directory "Astra")
     (is (= [] (book-proposal/check-directory directory root)))
     (let [lines (book-proposal/land! directory root)]
       (is (= ["unchanged psyche-belief › vision/first/0.md" "written psyche-belief › vision/fresh/0.md"
@@ -157,7 +160,6 @@
   (let [root (make-root repositories)
         directory (str (fs/path root "proposal"))]
     (book-proposal/copy! directory ["vision:first:0"] {:title "Test.1" :creator "Sonnet"} root)
-    (book-proposal/set-drawer! directory "Astra")
     (is (= [] (book-proposal/check-directory directory root)))
     (fs/delete (copy-file directory "psyche-belief" "vision/first/0.md"))
     (is (= ["copy-missing"] (map :reason (book-proposal/check-directory directory root))))
@@ -277,35 +279,21 @@
     (is (= "Haiku" (:creator (book-proposal/read-directory-manifest (str (fs/path root "second"))))) "the creator is changed again")
     (is (str/includes? (page source) "<meta name=\"book-kind\" content=\"review\">"))))
 
-(deftest creator-is-added-to-a-directory-already-made
+(deftest a-legacy-empty-credit-manifest-normalizes-to-creator-only
   (let [root (make-root repositories)
         directory (str (fs/path root "old"))
         _ (book-proposal/copy! directory ["vision:first:0"] {:title "Test.1" :creator "Sonnet"} root)
         path (book-proposal/manifest-path directory)
         copy (slurp (copy-file directory "psyche-belief" "vision/first/0.md"))]
-    (spit path (str/replace-first (slurp path) " Proposal Sonnet None\n" " Proposal\n"))
-    (is (thrown? Exception (book-proposal/read-directory-manifest directory)) "the older form is refused")
+    (spit path (str/replace-first (slurp path) " Proposal Sonnet\n[" " Proposal Sonnet None\n["))
+    (is (= "Sonnet" (:creator (book-proposal/read-directory-manifest directory))) "legacy empty credit is ignored")
     (is (thrown-with-msg? Exception #"Creator is one of" (book-proposal/set-creator! directory "Nobody")))
     (book-proposal/set-creator! directory "Haiku")
     (is (= "Haiku" (:creator (book-proposal/read-directory-manifest directory))))
     (book-proposal/set-creator! directory "Fable")
     (is (= "Fable" (:creator (book-proposal/read-directory-manifest directory))) "and changed again")
+    (is (not (str/includes? (slurp path) "None")) "rewriting emits the canonical form without the retired slot")
     (is (= copy (slurp (copy-file directory "psyche-belief" "vision/first/0.md"))) "the copies are as they were")))
-
-(deftest figures-are-numbered-as-the-builder-numbers-them
-  (let [with-figure (str "---\ndescription: Drawn.\ndependencies: []\n---\n\n# Drawn\n\n"
-                         "```mermaid\nflowchart LR\n    a --> b\n```\n\nText.\n\n"
-                         "```mermaid\nflowchart LR\n    c --> d\n```\n")
-        root (make-root {"psyche-belief" {"vision/drawn/0.md" with-figure}})
-        directory (str (fs/path root "proposal"))
-        _ (book-proposal/copy! directory ["vision:drawn:0"] {:title "Test.1" :creator "Sonnet"} root)
-        _ (book-proposal/replace! (copy-file directory "psyche-belief" "vision/drawn/0.md") "    a --> b" "    a --> z")
-        figures (book-build/directory-figures directory root)]
-    (is (= [1 2 3] (keys figures)) "the old figure, the new figure, then the unchanged one")
-    (is (= ["flowchart LR" "    a --> b"] (:lines (figures 1))))
-    (is (= ["flowchart LR" "    a --> z"] (:lines (figures 2))))
-    (is (= ["flowchart LR" "    c --> d"] (:lines (figures 3))))
-    (is (every? :mermaid? (vals figures)))))
 
 (deftest source-output-is-not-cut-by-a-pipe
   (let [big (str "---\ndescription: Big.\ndependencies: []\n---\n\n# Big\n\n"

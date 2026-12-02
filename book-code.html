@@ -32,9 +32,9 @@
        A review (<meta name="book-kind" content="review"> in the page) shows every added and removed line
        under the double margin of a landed change; a proposal or an account shows the single margin.
        A proposal of a review that declared itself proposed (class "proposal proposed", from `::: proposed`) shows the single margin too.
-       <p class="book-subtitle">Created by … Drawn by …</p>   the models named in the manifest
+       <p class="book-subtitle">Created by …</p>      the creator named in the manifest
        <aside class="key">…</aside>                 the key to the colours, after the title and signature line of a page that carries a change (the builder emits it)
-       <div class="figure"><svg>…</svg></div>       a figure: its ink var(--fg), its fills var(--chip), written by the builder, so it follows the theme
+       <pre class="mermaid">…</pre>               authored chart source, drawn live by the artifact platform
        <section class="rulings"><h2>Rulings</h2><ol>   (a single ruling may sit inside its proposal; <li value="N"> keeps its number)
          <li><p>Proposal 1:</p><ol class="choices"><li>land</li><li>amend</li></ol></li>
        </ol></section>
@@ -120,6 +120,9 @@ a{color:var(--accent)}
    (a page without a doctype is in quirks mode, where the body is held to the screen's height) shrinks it to nothing and the
    next element overlaps it. A min-height does not stop that; a definite height does: height:max-content is the whole content height. */
 .figure{overflow-x:auto;overflow-y:hidden;height:max-content;max-width:100%;min-width:0}
+/* Layout configuration for the artifact's live chart mount; no chart theme. */
+.mermaid-diagram{overflow-x:auto;max-width:100%;min-width:0}
+.mermaid-diagram>svg{max-width:none!important}
 /* Likewise a table: sideways scroll only, its whole height always (see .figure). */
 table{border-collapse:collapse;font-family:var(--f-label);font-size:.95rem;display:block;overflow-x:auto;overflow-y:hidden;height:max-content;max-width:100%}
 th,td{border-bottom:1px solid var(--line);padding:6px 12px 6px 0;text-align:left}

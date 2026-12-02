@@ -47,18 +47,28 @@
           }
         ));
         FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+          BOOK_MERMAID_BUNDLE = pkgs.fetchurl {
+            url = "https://cdn.jsdelivr.net/npm/mermaid@11.16.1/dist/mermaid.min.js";
+            hash = "sha256-GDJ773DZb7UF/nKH2fanNi6/B/9ldt36/7Ggbz4aKVQ=";
+          };
+          BOOK_MERMAID_CHROMIUM = "${pkgs.chromium}/bin/chromium";
       };
       runtimeInputs = pkgs: with pkgs; [ babashka git nix coreutils tree-sitter pngcheck stdenv.cc ];
       # The installed commands: each runs the checkout's script with the pinned
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
-          version = "0.1.3";
+          version = "0.1.4";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH
             export BOOK_ETHOS=${environment.BOOK_ETHOS}
             export BOOK_GRAMMARS=${environment.BOOK_GRAMMARS}
+            ${pkgs.lib.optionalString (name == "book-check") ''
+              export BOOK_MERMAID_BUNDLE=${environment.BOOK_MERMAID_BUNDLE}
+              export BOOK_MERMAID_CHROMIUM=${environment.BOOK_MERMAID_CHROMIUM}
+              export FONTCONFIG_FILE=${environment.FONTCONFIG_FILE}
+            ''}
             # tree-sitter keeps one compiled parser per language name in its cache;
             # a cache of this package's own grammars cannot hold another version's parser.
             export XDG_CACHE_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/book-tools/$(basename "$BOOK_GRAMMARS" | cut -c1-32)"

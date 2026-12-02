@@ -13,7 +13,6 @@ Install the author, builder and checker together into a directory on PATH:
     book-tools new DIRECTORY REPOSITORY vision:fresh:0
     book-tools remove DIRECTORY vision:old:0
     book-tools creator DIRECTORY MODEL
-    book-tools drawer DIRECTORY MODEL
     book-tools replace COPY OLD NEW
     book-tools land DIRECTORY
     book-tools source DIRECTORY
@@ -39,20 +38,18 @@ copy and the recorded revision is applied to the module as it stands, and a part
 apply refuses the whole landing, naming the module, with nothing written. A new module that
 already stands, and a removal of a module that has changed, are refused. `land` writes the
 files and commits nothing. `source` prints the book source the builder reads from the
-directory, where the figures are numbered. The drawing step records its model with
-`book-tools drawer DIRECTORY MODEL` once it has drawn the page.
+directory.
 
-The manifest, `DIRECTORY/manifest.datom`, is one datom: the Presentation name and revision, the kind, the creating model, the optional drawing model, and the entries in
+The manifest, `DIRECTORY/manifest.datom`, is one datom: the Presentation name and revision, the kind, the creating model, and the entries in
 the order he reads the modules. The revision is the commit of the repository's origin main
 the copy was taken from; the entries locate modules by repository and path. The page
 uses the Presentation name as its title and each module identity as its section heading.
 
 ```ethos
-Manifest.{ Title Kind Creator Option<Drawer> Entries }
+Manifest.{ Title Kind Creator Entries }
 Title.String
 Kind.[ Proposal Review ]
 Creator.Model
-Drawer.Model
 Model.[ Fable Opus Sonnet Haiku Astra Sol Luna Terra ]
 Entries.Vector<Entry>
 Entry.[ Changed.{ Repository Path Revision }
@@ -64,15 +61,13 @@ Revision.String
 ```
 
 ```datom
-Manifest.{ «Panel.1» Proposal Opus Some.Sonnet
+Manifest.{ «Panel.1» Proposal Opus
 [ Changed.{ «psyche-belief» «vision/book/0.md» «0123456789abcdef0123456789abcdef01234567» }
   New.{ «psyche-belief» «vision/book-copy/0.md» } ] }
 ```
 
-`source` prints `Created by Opus. Drawn by Sonnet.` for this manifest. An undrawn
-manifest has `None` and produces a draft signed by its creator alone. Figure extraction
-works on that draft. The checker reports a missing drawing model; the builder
-still writes the page with the creator's signature.
+`source` prints `Created by Opus.`. Older manifests may have a fifth slot
+before the entries. The tools ignore that slot and write only the current form.
 
 A refusal tells a flow: when `book-check` refuses, it sends
 `Soft.Notice.«<tool> refused <path>: <refusal>»` through `flow` before it exits non-zero. The
@@ -87,11 +82,11 @@ changed words marked, added and removed lines under their margins, and a passage
 copy and stands unchanged in another (a paragraph of at least `move-minimum-characters`, in
 `book-proposal.clj`) once, as moved, in the module it enters with a placeholder in the module it
 leaves. A new module shows whole as added and a removed one whole as removed. Unchanged lines stand
-as they are; figures and fences are drawn as in any page. A Review shows the same changes as
+as they are; charts and other fences are shown as in any page. A Review shows the same changes as
 landed. `book-label` labels a directory in the title of its manifest. A presentation that
 changes no module, an account among them, keeps its plain source, and a page already
 published from a source of `+` and `-` lines is built as before; `book-tools start` and `edit`
-write that older form. The installer takes `--repository CHECKOUT` and `--flake REFERENCE`: each installed command runs the flake's `book-tools` package, which carries babashka, tree-sitter, a compiler, git, ethos-zero and the grammars, so the tools run the same on every host (chromium and inotify-tools are for the tests, in `nix develop`).
+write that older form. The installer takes `--repository CHECKOUT` and `--flake REFERENCE`: each installed command runs the flake's `book-tools` package, which carries babashka, tree-sitter, a compiler, git, ethos-zero and the grammars, so the tools run the same on every host. The checker also carries Chromium and the pinned Mermaid grammar.
 Without installation, run `bb book-tools.clj` with the same arguments.
 
 The older form, a source of `+` and `-` lines:
@@ -114,7 +109,7 @@ Other module views stay byte-identical. Validation precedes atomic replacement.
 It reads `book-code.html` (page code), `book-grammars.json` and
 `book-fence-languages.json` from this directory.
 
-    bb book-build.clj SOURCE.md OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF]
+    bb book-build.clj SOURCE.md OUT.html [--code book-code.html] [--chart-style FILE] [--ethos-zero REF] [--ethos-zero-real REF]
 
 A Markdown file declares its page type in its leading front matter:
 
@@ -135,7 +130,7 @@ front-matter field. A heading or a code example does not select the page type.
 An unknown type is reported and rendered as Plain.
 
 Explicit author-only notes stay in the source. Legacy markup that cannot be
-rendered as a change, and figures and images that cannot be drawn, keep their
+rendered as a change, legacy drawing fences and unavailable authored images keep their
 readable source. Proposal directories still work as inputs: when a module
 cannot be compared, its readable text retains no change marks. The builder
 writes the HTML before reporting rendering findings on stderr. Run
@@ -148,19 +143,37 @@ source and highlighting; the rejection (or validator failure) is reported on
 stderr after the HTML is written. A validator supplied through `--ethos-zero` or
 `--ethos-zero-real` uses the same `Check.{ [ «path» ] [] }` command contract.
 
-Figures are numbered in source order, one counter for the whole page: the
-n-th figure is `fig-n.svg` in the `--figures` directory. Every Mermaid fence
-takes the next number, wherever it sits: a proposal, a move, or
-a module view's unchanged text. Added, removed and unchanged fences are drawn under their own margins. A Mermaid fence without its
-file is shown as source with a warning. A `fig-n.svg` numbered past the
-last figure is reported without stopping publication.
+Mermaid fences become escaped source in `<pre class="mermaid">`. The artifact
+platform supplies Mermaid 11.16.1 and draws the charts live. The page contains
+no chart runtime and there are no generated figure files or illustrator step.
+Changed charts retain their addition/removal margins. The reader's wide-chart
+scroll mount is styled by the page layout in `book-code.html` (or `--code`).
 
-A standalone Markdown image line, such as `![](heat-map.svg)`, embeds an SVG
-data figure from beside the source or from inside a proposal directory. Prefix
+`book-check` runs the exact pinned Mermaid 11.16.1 parser, without drawing.
+`invalid-mermaid-chart` names the chart's ordinal and authored or configured
+form; `mermaid-parser-unavailable` is a separate refusal. The packaged checker
+provides its own parser; direct script runs may supply the pinned bundle and
+Chromium with `BOOK_MERMAID_BUNDLE` and `BOOK_MERMAID_CHROMIUM`.
+
+`book-chart-style.json` configures page-wide classes. Pass the same optional
+`--chart-style FILE` to the builder and checker to replace this configuration.
+Its `classDefs` are complete Mermaid declarations with fill, stroke and color.
+A `look` may be set once for the page (`classic`, `neo` or `handDrawn`).
+Only grammars that support a declaration receive it; other chart sources stay
+as written. Authors assign classes such as `:::signal` to nodes, or use
+`class edgeId signal` for a named edge where supported. Chart-local
+`classDef`, `style`, `linkStyle`, and `look` are refused, even if identical
+to the page style. Chart theme, init directives, color theme variables, theme
+CSS, ELK, icons, Font Awesome labels and click callbacks are refused; font
+settings are allowed.
+
+A standalone Markdown image line outside a fence, such as `![](heat-map.svg)`,
+embeds an SVG data figure from beside the source or from inside a proposal
+directory. Fence contents are never read as images. Prefix
 the line with `+ ` or `- ` to show the figure under the addition or removal
 margin, with the same proposed and landed styles as text. The built page
 contains the original colours and does not need the separate SVG to display.
-Data figures do not use the Mermaid figure counter. The checker requires a
+The checker requires a
 local filename and a readable SVG document. When calling `book-check/check-book` directly, pass
 `:source-path` in its options so it can find the SVG.
 
@@ -203,8 +216,8 @@ assets, and a reused reference is unchanged only when both assets have the
 same bytes. The prior is a proposal snapshot, independent of Git. The caller
 supplies the digest from the earlier checked proposal and authorizes the
 revised directory separately. Pass the same options to `book-tools source`
-or `book-tools figures` to inspect the source projection or prepare numbered
-figures. Leaving both options out preserves ordinary New and Changed builds.
+to inspect the source projection. Leaving both options out preserves ordinary
+New and Changed builds.
 
 A module section is headed by its identity alone, for example `{ Vision belief-modules 0 }`.
 Whole-module views and standalone proposals use the same identity. Proposals one after
@@ -219,7 +232,7 @@ words are struck through and shaded red, added words are underlined and shaded
 green, each in place. The margin of a replaced passage carries both colours, red
 beside green. Prose, descriptions, lists, headings, table rows and code lines
 use this same rule; code retains its syntax highlighting. A removed and an added
-Mermaid fence stay two figures.
+Mermaid fence stay two live charts.
 
 A signed Ethos fence can be an excerpt of a larger declaration: both sides
 are highlighted as written. A signed fence beginning with an Ethos root

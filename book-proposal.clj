@@ -59,7 +59,7 @@
 ;; ------------------------------------------------------------- manifest
 ;;
 ;; One datom in the proposal directory:
-;;   Manifest.{ «Title» Proposal Creator Option<Drawer>
+;;   Manifest.{ «Title» Proposal Creator
 ;;   [ Changed.{ «repository» «path» «revision» }
 ;;     New.{ «repository» «path» }
 ;;     Removed.{ «repository» «path» «revision» } ] }
@@ -68,8 +68,8 @@
 (def state-names {:changed "Changed" :new "New" :removed "Removed"})
 (def kinds ["Proposal" "Review"])
 
-(defn manifest-text [{:keys [title kind creator drawer entries]}]
-  (str "Manifest.{ «" title "» " kind " " creator " " (if drawer (str "Some." drawer) "None") "\n"
+(defn manifest-text [{:keys [title kind creator entries]}]
+  (str "Manifest.{ «" title "» " kind " " creator "\n"
        "[ " (str/join "\n  " (for [{:keys [state repository path revision]} entries]
                                (str (state-names state) ".{ «" repository "» «" path "»"
                                     (when revision (str " «" revision "»")) " }")))
@@ -98,26 +98,21 @@
       [forms nil])))
 
 (defn read-manifest
-  "Read the manifest and its entries. Authored snapshots before Drawer are undrawn."
+  "Read the manifest and its entries, ignoring the obsolete slot in older snapshots."
   [text]
   (let [[forms rest-tokens] (read-forms (tokens text))
         form (first forms)
         [tag name inside] (when (vector? form) form)]
     (when-not (and (= 1 (count forms)) (nil? rest-tokens) (= [:variant "Manifest"] [tag name]))
       (refuse "Manifest: one Manifest.{ ... } datom is expected."))
-    (let [[title kind creator drawer-option entry-group]
-          (if (= 4 (count inside))
-            (into (subvec inside 0 3) ["None" (peek inside)])
-            inside)
-          entries (when (and (vector? entry-group) (= :group (first entry-group))) (second entry-group))
-          drawer (when (string? drawer-option) (second (re-matches #"Some\.([A-Za-z]+)" drawer-option)))]
+    (let [[title kind creator] inside
+          entry-group (peek inside)
+          entries (when (and (vector? entry-group) (= :group (first entry-group))) (second entry-group))]
       (when-not (and (#{4 5} (count inside)) (string? title) (some #{kind} kinds) entries)
-        (refuse "Manifest: Manifest.{ «Title» Proposal|Review Creator Option<Drawer> [ entries ] } is expected."))
+        (refuse "Manifest: Manifest.{ «Title» Proposal|Review Creator [ entries ] } is expected."))
       (when-not (some #{creator} book-check/subtitle-models)
         (refuse (str "Manifest: the creator is one of " (str/join ", " book-check/subtitle-models) ".")))
-      (when-not (or (= "None" drawer-option) (some #{drawer} book-check/subtitle-models))
-        (refuse "Manifest: Drawer must be None or Some followed by a model, as in Some.Sonnet."))
-      (cond-> {:title title :kind kind :creator creator
+      {:title title :kind kind :creator creator
        :entries (vec (for [form entries
                            :let [[tag state-name fields] (when (vector? form) form)
                                  state (some (fn [[state name]] (when (= name state-name) state)) state-names)
@@ -127,8 +122,7 @@
                              (refuse (str "Manifest: an entry is Changed.{ «repository» «path» «revision» }, "
                                           "New.{ «repository» «path» } or Removed.{ «repository» «path» «revision» }.")))
                            (cond-> {:state state :repository repository :path path}
-                             revision (assoc :revision revision)))))}
-        drawer (assoc :drawer drawer)))))
+                             revision (assoc :revision revision)))))})))
 
 (defn manifest-path [directory] (str (fs/path directory manifest-file)))
 
@@ -160,14 +154,6 @@
                                   (str "$1 " creator))]
     (write-directory-manifest! directory (read-manifest headed))
     creator))
-
-(defn set-drawer!
-  "Record the model that drew the page, leaving the creator and module copies in place."
-  [directory drawer]
-  (when-not (some #{drawer} book-check/subtitle-models)
-    (refuse (str "Drawer is one of " (str/join ", " book-check/subtitle-models) ", not " drawer)))
-  (write-directory-manifest! directory (assoc (read-directory-manifest directory) :drawer drawer))
-  drawer)
 
 (defn copy-path
   "Where the copy of an entry's module lies in the proposal directory."
@@ -511,6 +497,9 @@
             (and c (copy-fences c)) (conj [:c (copy-fences c)])))
         ops))
 
+(defn- in-module-fence? [base-fences copy-fences {:keys [b c]}]
+  (or (and b (base-fences b)) (and c (copy-fences c))))
+
 (defn- change-regions
   "The [start end] position intervals of the ops that change, each widened to hold whole
   every fence it touches, and merged where they meet."
@@ -649,9 +638,12 @@
         new (when copy-text (front-matter-and-body copy-text))
         base (or (:body old) [])
         copy (or (:body new) [])
-        ops (vec (compare-ops (diff-ops base copy)))
         base-fences (fence-ids base)
         copy-fences (fence-ids copy)
+        raw-ops (diff-ops base copy)
+        ops (if compare-ops
+              (vec (compare-ops raw-ops (partial in-module-fence? base-fences copy-fences)))
+              raw-ops)
         old-meta (split-description (:front old))
         new-meta (split-description (:front new))]
     {:entry entry
@@ -862,9 +854,10 @@
 
 (defn- compare-kept-images
   "A reused image reference is context only when its snapshots give it the same bytes."
-  [directory previous-directory record-finding! ops]
+  [directory previous-directory record-finding! ops fenced?]
   (mapcat (fn [{:keys [sign text] :as op}]
-            (let [figure (when (= :keep sign) (book-check/data-figure-line text))]
+            (let [figure (when (and (= :keep sign) (not (fenced? op)))
+                           (book-check/data-figure-line text))]
               (if (book-check/png-figure? figure)
                 (if-let [[old new] (projection-value record-finding!
                                                     #(vector (book-check/read-proposal-png previous-directory figure)
@@ -888,7 +881,7 @@
               :when (and line (planned-reference? line))]
         (projection-value record-finding! #(unsupported! line)))
       (keep (fn [[position {:keys [text sign b c image-bytes image-unavailable?]}]]
-              (when (and (not image-unavailable?) (planned-reference? text))
+              (when (and (empty? (fences position)) (not image-unavailable?) (planned-reference? text))
                 (projection-value
                  record-finding!
                  (fn []
@@ -898,7 +891,6 @@
                                       :add true
                                       :del (or previous (= :changed (:state entry)))
                                       :keep (boolean previous))
-                                    (empty? (fences position))
                                     (not (contains? moves position)) figure)
                        (unsupported! text))
                      (assoc figure :heading (book-check/module-display-name entry)
@@ -924,7 +916,7 @@
   (when text
     ;; The source is available, but the requested comparison is not. An
     ;; unchanged comparison preserves it without marking additions/removals.
-    (assoc (prepare-module entry text text identity) :new? false :uncompared? true)))
+    (assoc (prepare-module entry text text nil) :new? false :uncompared? true)))
 
 (defn- projected-module
   [directory root prior previous {:keys [state repository path] :as entry} record-finding!]
@@ -939,7 +931,7 @@
                         :changed (and base copy)
                         :removed (some? base)
                         :new (and copy (or (not prior) previous)))
-          compare-ops (if previous (partial compare-kept-images directory (:directory previous) record-finding!) identity)]
+          compare-ops (when previous (partial compare-kept-images directory (:directory previous) record-finding!))]
       (or (when comparable?
             (projection-value
              record-finding!
@@ -951,7 +943,7 @@
           (standing-module entry (or copy base))))))
 
 (defn- project-directory
-  [directory root prior record-finding! {:keys [title kind creator drawer entries] :as manifest}]
+  [directory root prior record-finding! {:keys [title kind creator entries] :as manifest}]
   (let [previous (when prior (projection-value record-finding! #(revised-module manifest prior)))
         state (if (= kind "Review") "landed" "proposed")
         counter (atom 0)
@@ -965,11 +957,10 @@
                                 :front-matter (cond-> front-matter
                                                 front (assoc (+ (count lines) (:line front)) front))}))
                            {:lines [(str "Presentation.{ " title " " kind " }") ""
-                                    (str "# " title) "" (book-check/presentation-signature creator drawer) ""]
+                                    (str "# " title) "" (book-check/presentation-signature creator) ""]
                             :front-matter {}}
                            (range (count modules)))]
     {:manifest manifest
-     :whole-module-replacement? (boolean (some :whole-module-replacement? modules))
      :source (str/join "\n" (:lines projection))
      :front-matter (:front-matter projection)
      :images (into [] (map-indexed #(assoc %2 :slot (str %1)))
@@ -1005,10 +996,9 @@
   "Report structural and editorial findings in a proposal directory."
   [directory root]
   (try
-    (let [{:keys [title drawer entries]} (read-directory-manifest directory)
+    (let [{:keys [title entries]} (read-directory-manifest directory)
           faults (concat
                   (when-not (book-check/presentation-name? title) [{:reason "manifest-presentation-name-invalid"}])
-                  (when-not drawer [{:reason "manifest-without-drawer"}])
                   (when (empty? entries) [{:reason "manifest-without-modules"}])
                   (for [[a b] (map vector entries (rest entries)) :when (same-module? a b)]
                     {:reason "module-repeated" :module (book-check/module-location-text a)})

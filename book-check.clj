@@ -12,11 +12,14 @@
 
 (def subtitle-models ["Fable" "Opus" "Sonnet" "Haiku" "Astra" "Sol" "Luna" "Terra"])
 
+(load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-mermaid.clj")))
+(load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-chart-style.clj")))
+
 (defn presentation-name? [text]
   (boolean (and (string? text) (re-matches #"[A-Z][A-Za-z0-9]*\.[0-9]+" text))))
 
-(defn presentation-signature [creator drawer]
-  (str "Created by " creator "." (when drawer (str " Drawn by " drawer "."))))
+(defn presentation-signature [creator]
+  (str "Created by " creator "."))
 
 ;; A proposal names one location, or two locations joined by ", and", in its heading.
 ;; A new/deleted-file suffix belongs to the final location.
@@ -28,12 +31,16 @@
   (boolean (or (re-find #"^[+-] .*\S" line)
                (re-find #"^\*\*(?:Archive|Destroy)\*\*" line))))
 
-(defn subtitle-is-creator?
-  "The creating model and, once drawn, the drawing model."
+(defn creator-byline
+  "Return the creator alone when reading a historical byline."
   [text]
-  (let [[_ creator drawer] (re-matches #"Created by ([A-Za-z]+)\.(?: Drawn by ([A-Za-z]+)\.)?" text)]
-    (boolean (and (some #{creator} subtitle-models)
-                  (or (nil? drawer) (some #{drawer} subtitle-models))))))
+  (str/replace text #"^(Created by [A-Za-z]+\.) Drawn by [^.\r\n]+\.$" "$1"))
+
+(defn subtitle-is-creator?
+  "The creating model is the only credited model."
+  [text]
+  (let [[_ creator] (re-matches #"Created by ([A-Za-z]+)\." (creator-byline text))]
+    (boolean (some #{creator} subtitle-models))))
 
 (defn- signed-fence-line? [line]
   (boolean (and (#{\+ \-} (first line))
@@ -1736,7 +1743,8 @@
 
 (defn check-book
   "Source text -> vector of {:line n :reason ...}. Explicit Plain and NewModule
-  check their Markdown body; other sources retain the structural proposal checks.
+  check their Markdown body; ModuleEdit checks its body as a structured proposal,
+  retaining source line numbers. Undeclared sources retain the structured checks.
   Options :read-module and :dependency-names supply legacy repository readers;
   :source-path locates SVG data figures."
   ([source] (check-book source {}))
@@ -1746,6 +1754,8 @@
      (cond
        error [error]
        (#{"Plain" "NewModule"} type) (check-markdown-page lines body-start (:source-path opts))
+       (= "ModuleEdit" type) (check-structured-book
+                              (into (vec (repeat body-start "")) (subvec lines body-start)) opts)
        :else (check-structured-book lines opts)))))
 
 (defn- change-block-end
@@ -1921,14 +1931,14 @@
 
 (defn check-publication-form
   "Check that the built title, signature, and module headings agree with the manifest."
-  [{:keys [title creator drawer entries]} html]
+  [{:keys [title creator entries]} html]
   (let [document (org.jsoup.Jsoup/parse html)
         texts (fn [selector] (mapv #(.text %) (.select document selector)))
         headers (.select document "article.module > header")]
     (cond-> []
       (not (and (= [title] (texts "head > title")) (= [title] (texts "h1.book-title"))))
       (conj {:reason "publication-title-mismatch"})
-      (not= [(presentation-signature creator drawer)] (texts "p.book-subtitle"))
+      (not= [(presentation-signature creator)] (texts "p.book-subtitle"))
       (conj {:reason "publication-signature-mismatch"})
       (or (not= (mapv module-display-name entries) (texts "article.module > header > h2.target"))
           (not-every? #(and (= 1 (.childrenSize %)) (str/blank? (.ownText %))) headers))
@@ -1971,14 +1981,39 @@
 
           :else [])))))
 
+(defn mermaid-sources
+  "The escaped sources in the platform's chart slots, in reading order."
+  [html]
+  (mapv #(.wholeText %) (.select (org.jsoup.Jsoup/parse html) "pre.mermaid")))
+
+(defn- builder! []
+  (System/setProperty "book-check.nested" "true")
+  (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-build.clj"))))
+
+(defn- check-with-chart-style [path check!]
+  (try (check! (book-chart-style/read-style path))
+       (catch clojure.lang.ExceptionInfo error
+         (if (#{"mermaid-style-unavailable" "invalid-mermaid-style"} (ex-message error))
+           [(assoc (ex-data error) :reason (ex-message error))]
+           (throw error)))))
+
 (defn main [args]
   (let [[positional options] (split-with #(not (str/starts-with? % "--")) args)
+        pairs (partition-all 2 options)
+        style-options (filter #(= "--chart-style" (first %)) pairs)
+        style-path (second (first style-options))
+        options (vec (mapcat identity (remove #(= "--chart-style" (first %)) pairs)))
         [source artifact] positional
         directory? (and source (fs/directory? source))]
     (cond
       (or (not source) (> (count positional) 2) (not (fs/absolute? source)))
       (do (binding [*out* *err*]
             (println (json/generate-string {:errors [{:reason "one-absolute-source-path-required"}]})))
+          2)
+      (or (> (count style-options) 1)
+          (and (seq style-options) (or (str/blank? style-path) (str/starts-with? style-path "--"))))
+      (do (binding [*out* *err*]
+            (println (json/generate-string {:errors [{:reason "chart-style-path-required"}]})))
           2)
       (and (seq options)
            (or (not directory?)
@@ -1999,10 +2034,10 @@
                 ;; the directory the checker passes is one the builder reads: all but the figures' presence
                 faults (if (seq structural)
                          structural
-                         (do (System/setProperty "book-check.nested" "true") ; book-build loads this file again, which must not run main
-                             (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-build.clj")))
-                             ((resolve 'book-build/directory-page-faults) source artifact
-                              ((resolve 'book-proposal/prior-options) options))))]
+                         (do (builder!)
+                             (check-with-chart-style style-path
+                               #((resolve 'book-build/directory-page-faults) source artifact
+                                 ((resolve 'book-proposal/prior-options) options) %))))]
             (if (seq faults)
               (let [refusal (json/generate-string {:errors faults})]
                 (binding [*out* *err*] (println refusal))
@@ -2016,7 +2051,12 @@
           (do (binding [*out* *err*]
                 (println (json/generate-string {:errors [{:reason "source-unreadable"}]})))
               2)
-          (let [errors (check-book source {:source-path (first args)})]
+          (let [structural (check-book source {:source-path (first args)})
+                errors (if (and (empty? structural) (re-find #"(?i)\bmermaid\b" source))
+                         (do (builder!)
+                             (check-with-chart-style style-path
+                               #((resolve 'book-build/file-chart-faults) source (first args) %)))
+                         structural)]
             (if (seq errors)
               (let [refusal (json/generate-string {:errors errors})]
                 (binding [*out* *err*] (println refusal))

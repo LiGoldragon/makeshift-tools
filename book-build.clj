@@ -1,20 +1,14 @@
 #!/usr/bin/env bb
 ;; Build a book page from its Markdown source.
 ;;
-;; usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF]
+;; usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--chart-style FILE] [--ethos-zero REF] [--ethos-zero-real REF]
 ;;
 ;; The CLI also publishes ordinary Markdown, preserving its own headings, tables,
 ;; lists and code fences. The structured source is a book in the to-the-living form: a title, a
 ;; Crystallization heading, proposals (### Proposal N: title), File:
 ;; lines, fenced text as panels signed in the margin, fenced code highlighted by tree-sitter as code
-;; blocks, and numbered rulings. A recognised drawing is never drawn by the
-;; builder: the n-th diagram is shown as fig-n.svg from the
-;; --figures directory, its colours replaced by the page theme's (ink the page
-;; text colour, fills the page surface) and its ids made its own. Every Mermaid fence requires its ordered figure file,
-;; wherever it sits (a module view's text among them); every Mermaid fence is drawn and
-;; takes its number. Missing or invalid illustrations retain their source.
-;; Unused figure files
-;; are reported. A failure to
+;; blocks, and numbered rulings. Mermaid fences are escaped source, drawn by
+;; the artifact platform in the reader. Legacy drawing fences remain text. A failure to
 ;; read or write a file is also an error (stderr line, exit 1). A paragraph opening with
 ;; **Destroy** or **Archive** wraps the deleted module that follows, shown
 ;; whole, in a record panel under the red margin with that mark. A ::: move
@@ -28,7 +22,7 @@
 ;; Presentation datom, Presentation.{ Name.Revision Kind }, Kind being Proposal
 ;; (the default when absent), Review or Account: a Review shows its added and
 ;; removed lines under the double margin of a landed change. A paragraph opening "Created by" under the
-;; title is the subtitle, shown as written. Proposals one after another into the same
+;; title is the subtitle, credited to its creator. Proposals one after another into the same
 ;; modules share one heading and one sheet. A titled page that carries
 ;; a change mark opens with the key to its colours. A ::: shown excerpt of a
 ;; Markdown or plain-text module is prose that wraps; of any other, code. A
@@ -46,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.2")
+(def version "0.1.3")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -127,7 +121,7 @@
 ;; unboxed text that a line starts or ends at). A ```figure fence may give the
 ;; graph directly as EDN. The graph is only read, to tell a
 ;; diagram from code; the build never draws it. A diagram's figure is the
-;; illustrator's fig-N.svg.
+;; chart renderer.
 
 (def ^:private box-drawing
   (merge (zipmap (map str "┌┐└┘├┤┬┴┼╭╮╰╯") (repeat "+"))
@@ -431,42 +425,6 @@
         (throw (ex-info (str "figure edge names no node: " (pr-str [from to])) {}))))
     g))
 
-(defn sanitize-svg
-  "An illustrator's SVG made safe to inline: no script, foreignObject or
-  event attribute, no external reference; scaled to the width of its container."
-  [svg]
-  (let [svg (-> svg
-                (str/replace #"(?s)<\?xml.*?\?>|<!DOCTYPE.*?>|<!--.*?-->" "")
-                (str/replace #"(?is)<script\b.*?</script\s*>|<script\b[^>]*/>" "")
-                (str/replace #"(?is)<foreignObject\b.*?</foreignObject\s*>" "")
-                (str/replace #"(?i)\s+on[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)" "")
-                (str/replace #"(?i)\s+(?:xlink:)?href\s*=\s*(\"(?!#)[^\"]*\"|'(?!#)[^']*')" "")
-                (str/replace #"(?i)url\(\s*(['\"]?)(?!#)[^)]*\)" "none")
-                (str/replace #"(?i)javascript:" "")
-                strip)
-        [_ tag] (re-find #"(?s)^(<svg\b[^>]*>)" svg)
-        _ (when-not tag (throw (ex-info "illustration is not an svg" {})))
-        attr (fn [a] (some-> (re-find (re-pattern (str "(?i)\\s" a "\\s*=\\s*\"([^\"]*)\"")) tag) second))
-        vb (or (attr "viewBox")
-               (let [w (attr "width") h (attr "height")]
-                 (when (and w h (re-matches #"[\d.]+(px)?" w) (re-matches #"[\d.]+(px)?" h))
-                   (str "0 0 " (str/replace w "px" "") " " (str/replace h "px" "")))))
-        tag' (-> tag
-                 (str/replace #"(?i)\s(width|height|style|viewBox)\s*=\s*(\"[^\"]*\"|'[^']*')" "")
-                 (str/replace #"^<svg" (str "<svg viewBox=\"" vb "\" width=\"100%\" style=\"display:block;position:absolute;left:0;top:0;width:100%;height:100%\"")))]
-    (str tag' (subs svg (count tag)))))
-
-;; ------------------------------------------------------------ figure colours
-;;
-;; A figure's colours are the page's, whatever the illustrator wrote. Figures
-;; are drawn for a white page, so what was drawn dark is ink and what was drawn
-;; light is paper: every stroke and every dark fill becomes the page text colour
-;; (--fg), every light fill the page surface (--chip), and both follow the
-;; reader's light or dark theme. Text is ink unless it was drawn near white, to
-;; sit on a dark fill. A shape painted nowhere, which SVG fills black, and
-;; currentColor take the ink from the root. none, url() paints and context-*
-;; are kept: they carry no colour of their own.
-
 (def ^:private named-colours
   {"black" [0 0 0] "white" [255 255 255] "gray" [128 128 128] "grey" [128 128 128]
    "silver" [192 192 192] "dimgray" [105 105 105] "dimgrey" [105 105 105]
@@ -512,107 +470,6 @@
         y (+ (* 0.2126 r) (* 0.7152 g) (* 0.0722 b))]
     (if (<= y (/ 216 24389.0)) (* y (/ 24389 27.0)) (- (* 116 (Math/cbrt y)) 16))))
 
-(def figure-ink "var(--fg)")
-(def figure-paper "var(--chip)")
-
-(def ^:private paint-props
-  #{"fill" "stroke" "color" "stop-color" "flood-color" "lighting-color" "background-color" "background"})
-
-(defn themed-paint
-  "The page colour a painted property takes, or nil to keep a value that carries
-  no colour (none, transparent, currentColor, url(), context-*, inherit, var())."
-  [prop value text?]
-  (let [v (str/lower-case (strip (or value "")))]
-    (when-not (or (#{"" "none" "transparent" "currentcolor" "inherit" "initial" "unset"
-                     "context-stroke" "context-fill"} v)
-                  (str/starts-with? v "url(") (str/starts-with? v "var("))
-      (if (#{"stroke" "color"} prop)
-        figure-ink
-        (let [l (some-> (colour-rgb v) lightness)]
-          (if (and l (>= l (if text? 85 50))) figure-paper figure-ink))))))
-
-(defn- themed-declarations
-  "CSS declarations whose painted properties take the page's colours."
-  [css text?]
-  (str/replace css #"(?i)(?<![\w-])(fill|stroke|color|stop-color|flood-color|lighting-color|background-color|background)(\s*:\s*)([^;}\"']+?)(\s*!important)?(?=\s*(?:;|}|$))"
-               (fn [[whole prop sep v imp]]
-                 (if-let [t (themed-paint (str/lower-case prop) v text?)] (str prop sep t imp) whole))))
-
-(def ^:private text-tags #{"text" "tspan" "textpath"})
-
-(defn theme-svg
-  "An SVG whose every colour is the page's: ink the page text colour, fills the
-  page surface, both following the reader's theme (see figure colours above)."
-  [svg]
-  (let [root? (volatile! true)
-        attr-re #"(?i)\s(fill|stroke|color|stop-color|flood-color|lighting-color)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')"
-        style-re #"(?i)\sstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)')"]
-    (-> svg
-        (str/replace #"(?is)(<style\b[^>]*>)(.*?)(</style\s*>)"
-                     (fn [[_ open css close]]
-                       (str open
-                            (str/replace css #"([^{}]*)\{([^{}]*)\}"
-                                         (fn [[_ sel decls]]
-                                           (str sel "{" (themed-declarations decls (boolean (re-find #"(?i)\btext|tspan|label" sel))) "}")))
-                            close)))
-        (str/replace #"<([A-Za-z][\w:.-]*)(\s[^<>]*?)?(\s*/?)>"
-                     (fn [[_ tag attrs end]]
-                       (let [attrs (or attrs "")
-                             text? (contains? text-tags (str/lower-case tag))
-                             root (and @root? (= "svg" (str/lower-case tag)))
-                             _ (when root (vreset! root? false))
-                             painted (for [[_ prop v1 v2] (re-seq attr-re attrs)
-                                           :let [prop (str/lower-case prop)
-                                                 t (themed-paint prop (or v1 v2) text?)]
-                                           :when t]
-                                       [prop t])
-                             [_ s1 s2] (re-find style-re attrs)
-                             style (some-> (or s1 s2) (themed-declarations text?))
-                             own-fill? (re-find #"(?i)\sfill\s*=" attrs)
-                             written (set (map first painted))
-                             decls (concat (when root
-                                             (remove #(written (first %))
-                                                     (cond-> [["color" figure-ink]] (not own-fill?) (conj ["fill" figure-ink]))))
-                                           painted)
-                             new-style (str/join ";" (remove str/blank? (concat (map (fn [[p t]] (str p ":" t)) decls) [style])))
-                             kept (-> attrs
-                                      (str/replace attr-re (fn [[whole prop v1 v2]]
-                                                             (if (themed-paint (str/lower-case prop) (or v1 v2) text?) "" whole)))
-                                      (str/replace style-re ""))]
-                         (str "<" tag kept
-                              (when-not (str/blank? new-style) (str " style=\"" (str/replace new-style "\"" "'") "\""))
-                              end ">")))))))
-
-(defn scope-svg-ids
-  "An SVG whose ids, and its references to them, carry a prefix, so two figures
-  on one page never share a marker."
-  [prefix svg]
-  (let [ids (set (map second (re-seq #"\sid\s*=\s*\"([^\"]+)\"" svg)))]
-    (if (empty? ids)
-      svg
-      (-> svg
-          (str/replace #"(\sid\s*=\s*\")([^\"]+)\"" (fn [[_ pre id]] (str pre prefix id "\"")))
-          (str/replace #"url\(\s*#([^)\s]+)\s*\)" (fn [[whole id]] (if (ids id) (str "url(#" prefix id ")") whole)))
-          (str/replace #"((?:xlink:)?href\s*=\s*\")#([^\"]+)\"" (fn [[whole pre id]] (if (ids id) (str pre "#" prefix id "\"") whole)))
-          ;; a style sheet's selectors name the figure's elements by id (Mermaid's `#my-svg .node`)
-          (str/replace #"(?is)(<style\b[^>]*>)(.*?)(</style\s*>)"
-                       (fn [[_ open css close]]
-                         (str open
-                              (str/replace css #"([^{}]*)\{"
-                                           (fn [[_ sel]]
-                                             (str (str/replace sel #"#([\w-]+)" (fn [[whole id]] (if (ids id) (str "#" prefix id) whole))) "{")))
-                              close)))))))
-
-(defn illustration-el
-  "The figure container of an illustrator's SVG, held to its aspect ratio by padding, which
-  a grid row cannot collapse; its colours are the page's, and with a prefix its ids are its own."
-  ([raw] (illustration-el raw nil))
-  ([raw prefix]
-  (let [svg (cond->> (theme-svg (sanitize-svg raw)) prefix (scope-svg-ids prefix))
-        [w h] (map #(Double/parseDouble %) (take-last 2 (re-seq #"[\d.]+" (second (re-find #"viewBox=\"([^\"]*)\"" svg)))))]
-    (str "<div class=\"figure\" style=\"position:relative;height:0;padding-bottom:" (num (* 100.0 (/ h w)))
-         "%;overflow:hidden\">" svg "</div>"))))
-
 (def ^:dynamic *source-path* nil)
 
 (defn- data-figure-html [content-type alt-text bytes]
@@ -625,10 +482,6 @@
 
 (def ^:dynamic *proposal-image-html* proposal-png-html)
 (def ^:dynamic *proposal-images* nil)
-(def ^:dynamic *figures-dir* nil)
-
-(def ^:dynamic *shared-figure-counter* nil)
-
 (defn move-segments
   "A move body as runs, in order: [:passage lines] and [:added lines], an added
   line being `+` or `+ text` outside a code fence, its sign taken off. Blank
@@ -669,11 +522,6 @@
 
 (def ^:dynamic *move-context* false)
 
-;; How a fence inside a module's text becomes a figure: :drawing renders an ASCII
-;; drawing, :mermaid a Mermaid fence, whose drawing is required wherever it sits.
-;; Every Mermaid fence is drawn and takes its number in source order.
-(def ^:dynamic *figures* nil)
-
 (defn diagram?
   "The lines are an ASCII diagram: a sketch that holds at least one edge."
   [lines]
@@ -684,14 +532,6 @@
   [lines]
   (boolean (or (diagram? lines)
                (some #(re-find #"\+-{2,}\+|[\u2500-\u257f]" %) lines))))
-
-(defn- bare-arrow-chain? [lines]
-  (and (some #(re-matches #"\s*[v^▼▲]\s*" %) lines)
-       (some #(re-find #"^\s*\|(?:\s|$)" %) lines)))
-
-;; -------------------------------------------------------------- text fences
-
-;; ------------------------------------------------------------------ tables
 
 (defn table-sep?
   "A table's separator row: dashes between pipes, a colon marking alignment."
@@ -1225,6 +1065,40 @@
 
 (declare body-html)
 
+(defn- mermaid-language? [language]
+  (= "mermaid" (str/lower-case language)))
+
+(def ^:dynamic *chart-style* nil)
+(def ^:dynamic *record-chart* nil)
+
+(defn- mermaid-html [lines]
+  (let [authored (str/join "\n" lines)
+        {:keys [source] :as prepared} (if *chart-style*
+                                        (book-chart-style/prepare-chart *chart-style* authored)
+                                        {:source authored :findings []})]
+    (when *record-chart* (*record-chart* (assoc prepared :authored authored)))
+    ;; The HTML parser consumes the first LF after a pre opener.
+    (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
+         (esc source) "</pre>")))
+
+(defn- chart-faults [charts]
+  (let [sources (into [] (mapcat (fn [[i {:keys [authored source]}]]
+                                   (cond-> [[(inc i) "authored" authored]]
+                                     (not= authored source) (conj [(inc i) "configured" source]))))
+                      (map-indexed vector charts))]
+    (into (into [] (mapcat (fn [[i {:keys [findings kind title]}]]
+                             (let [identity (cond-> {:chart (inc i)}
+                                              kind (assoc :diagram kind)
+                                              title (assoc :title title))]
+                               (map #(merge % identity) findings))))
+                (map-indexed vector charts))
+          (map (fn [finding]
+                 (if-let [index (:chart finding)]
+                   (let [[chart form] (get sources (dec index))]
+                     (assoc finding :chart chart :form form))
+                   finding)))
+          (book-mermaid/check-charts (mapv #(nth % 2) sources)))))
+
 (defn- markdown-chunks [lines]
   (loop [[line & more] lines chunk [] out [] fence nil]
     (cond
@@ -1236,7 +1110,7 @@
 
 (defn markdown-html
   "Markdown lines as rendered module text. Code fences stay code, except
-  Markdown fences render as text and Mermaid fences become figures."
+  Markdown fences render as text and Mermaid fences retain their source."
   [lines]
   (apply str
          (for [chunk (markdown-chunks lines)
@@ -1245,9 +1119,7 @@
              :heading (let [[_ hashes t] (re-find #"^(#{1,6}) (.*)$" body)
                             lvl (min 6 (inc (count hashes)))]
                         (str "<h" lvl ">" (inline t) "</h" lvl ">"))
-             :code (cond (markdown-languages (first body)) (markdown-html (second body))
-                         (and *figures* (= "mermaid" (first body))) ((:mermaid *figures*) (second body))
-                         :else (body-html b))
+             :code (if (markdown-languages (first body)) (markdown-html (second body)) (body-html b))
              (body-html b)))))
 
 (defn body-html
@@ -1258,8 +1130,8 @@
     :heading (heading-html body inline)
     :list (let [tag (if (re-find #"^\d" (ffirst body)) "ol" "ul")]
             (str "<" tag ">" (apply str (map (fn [[_ t]] (str "<li>" (inline t) "</li>")) body)) "</" tag ">"))
-    :code (if (and *figures* (drawing? (second body)))
-            ((:drawing *figures*) (second body))
+    :code (if (mermaid-language? (first body))
+            (mermaid-html (second body))
             (code-html (first body) (second body)))
     :table (table-html body)
     :fig body
@@ -1286,9 +1158,9 @@
                       (map #(vector "-" %) (drop 2 a))
                       (map #(vector "+" %) (drop 2 b))))
       :code (let [[old-lang old-lines] a [new-lang new-lines] b]
-              ;; a changed Mermaid fence is two figures, each under its own margin
+              ;; Each side of a changed chart remains whole under its own margin.
               (when (and (= old-lang new-lang) (not (drawing? old-lines))
-                         (not (and *figures* (= "mermaid" new-lang))))
+                         (not (mermaid-language? new-lang)))
                 (signed-code-html new-lang
                                   (concat (map #(str "- " %) old-lines)
                                           (map #(str "+ " %) new-lines)))))
@@ -1297,8 +1169,8 @@
       nil)))
 
 (defn panel [sign body]
-  (let [body (if (and *figures* (= :code (first body)) (= "mermaid" (first (second body))))
-               [:fig ((:mermaid *figures*) (second (second body)))]
+  (let [body (if (and (= :code (first body)) (mermaid-language? (first (second body))))
+               [:fig (mermaid-html (second (second body)))]
                body)
         inner (binding [*validate-rendered-ethos* (and *validate-rendered-ethos* (not= sign "-"))]
                 (body-html body))]
@@ -1312,6 +1184,16 @@
       ;; a moved passage, shown once at its destination in its own colour
       "~" (str "<div class=\"moved\">" inner "</div>")
       (str "<div class=\"ctx\">" inner "</div>"))))
+
+(defn- chart-change-html [lines]
+  (let [[_ sign] (when-let [l (first lines)] (re-find #"^([+-])(?: |\z)" l))
+        same-sign (when sign (every? #(or (= sign %) (str/starts-with? % (str sign " "))) lines))
+        chart-panel (fn [sg chart] (panel sg [:fig (mermaid-html chart)]))]
+    (if same-sign
+      (str "<div class=\"diff\">" (chart-panel sign (mapv #(subs % (min (count %) 2)) lines)) "</div>")
+      (if-let [[old new] (book-check/changed-mermaid-sides lines)]
+        (str "<div class=\"diff\">" (chart-panel "-" old) (chart-panel "+" new) "</div>")
+        (mermaid-html lines)))))
 
 (defn change-panels
   "A removed run and the added run after it: bodies paired in order, each pair
@@ -1329,7 +1211,11 @@
 (defn- in-fence?
   "The chunk has an open code fence: a fence line without its closing one."
   [[_ content]]
-  (odd? (count (filter #(re-find #"^```" %) content))))
+  (reduce (fn [fence line]
+            (if fence
+              (when-not (markdown-fence-close? fence line) fence)
+              (markdown-fence line)))
+          nil content))
 
 (defn- prose-line?
   "A line of a paragraph's running text: not a heading, list item, table row,
@@ -1377,19 +1263,22 @@
       (if (>= i n)
         out
         (let [{:keys [language] :as fence} (markdown-fence (content i))
-              j (when fence (first (filter #(markdown-fence-close? fence (content %))
-                                            (range (inc i) n))))]
+              j (when fence (or (first (filter #(markdown-fence-close? fence (content %))
+                                                (range (inc i) n))) n))
+              stop (when j (min n (inc j)))]
           (if j
-            (recur (inc j)
-                   (if (< 1 (count (set (map #(first (sign-content (lines %))) (range i (inc j))))))
+            (recur stop
+                   (if (< 1 (count (set (map #(first (sign-content (lines %))) (range i stop)))))
                      (conj out [:code language (subvec lines (inc i) j)])
-                     (into out (subvec lines i (inc j)))))
+                     (into out (subvec lines i stop))))
             (recur (inc i) (conj out (lines i)))))))))
 
 (defn- code-fence-html
   "An inner code fence of mixed signs: highlighted per side, signs in the gutter."
   [lang lines]
-  (or (signed-code-html lang lines) (code-html lang lines)))
+  (if (mermaid-language? lang)
+    (chart-change-html lines)
+    (or (signed-code-html lang lines) (code-html lang lines))))
 
 (defn- table-diff-html
   "A table written as a change: its rows are [sign content], the kept header and
@@ -1466,14 +1355,16 @@
                         signed (not= " " sign)
                         sketch (if signed content raw)
                         lst (peek chunks)
-                        image (when (and take-image (book-check/png-figure? (book-check/data-figure-line content)))
+                        inside-fence? (and (#{" " "+" "-" "~"} (first lst)) (in-fence? lst))
+                        image (when (and take-image (not inside-fence?)
+                                         (book-check/png-figure? (book-check/data-figure-line content)))
                                 (take-image sign content))
                         joins? (and lst (= (first lst) sign)
                                     (or (not per-line) (continues? lst content)))]
                     (cond
                       image
                       (conj chunks [:proposal-png [sign image]])
-                      (and lst (= (first lst) sign) (in-fence? lst)) (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
+                      (and (= (first lst) sign) inside-fence?) (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
                       (blank? content) (conj chunks nil)
                       joins? (conj (pop chunks) (-> lst (update 1 conj content) (update 2 conj sketch)))
                       :else (conj chunks [sign [content] [sketch]])))))
@@ -1805,34 +1696,6 @@
   [l]
   (boolean (and (#{\+ \- \~} (first l)) (or (= 1 (count l)) (= \space (nth l 1))))))
 
-(defn signed-figure
-  "[sign stripped-lines] when every line of a fence carries one same sign
-  (a proposed figure: all + added, all - removed) and, signs stripped, it is a figure
-  (an EDN or ASCII graph, an ASCII drawing, or a Mermaid flowchart); else nil."
-  [lang lines]
-  (let [sign (some-> (first lines) first)]
-    (when (and (#{"" "text" "figure" "mermaid"} lang) (seq lines)
-               (every? signed-line? lines) (every? #(= sign (first %)) lines))
-      (let [stripped (mapv #(if (< (count %) 2) "" (subs % 2)) lines)]
-        (when (or (= lang "mermaid")
-                  (and (= lang "figure") (try (read-figure stripped) (catch Exception _ nil)))
-                  (and (not (#{"figure" "mermaid"} lang)) (drawing? stripped)
-                       ;; a drawing, not prose that holds one
-                       (every? #(or (blank? %) (<= (count (strip %)) 30) (re-find #"[|+\u2500-\u257f]" %)) stripped)))
-          [(str sign) stripped])))))
-
-(defn removed-mermaid
-  "The unsigned source lines when every line of a fence is a removed line and the fence is
-  Mermaid: labelled mermaid, or text whose source opens as a flowchart; else nil."
-  [lang lines]
-  (when (and (#{"mermaid" "text"} lang) (seq lines)
-             (every? #(and (signed-line? %) (= \- (first %))) lines))
-    (let [stripped (mapv #(if (< (count %) 2) "" (subs % 2)) lines)]
-      (when (or (= lang "mermaid")
-                (when-let [first-source (first (remove blank? stripped))]
-                  (re-find #"^(flowchart|graph)\b" (strip first-source))))
-        stripped))))
-
 (def ^:private target-langs
   {"ethos" "ethos" "datom" "datom" "rs" "rust" "clj" "clojure" "cljc" "clojure"
    "edn" "clojure" "sh" "bash" "bash" "bash"})
@@ -1936,11 +1799,6 @@
   "Receives each rendered Ethos fence's finding; nil skips publication checks
   when rendering an internal preview or collecting figures."
   nil)
-
-(def ^:dynamic *whole-module-replacement*
-  "A proposal directory is replacing an existing module wholesale.  Removed
-  figures in that module are historical text, never current figure inputs."
-  false)
 
 (defn- sh [& args]
   (let [p (.start (doto (ProcessBuilder. ^java.util.List (vec args))
@@ -2199,50 +2057,6 @@
       (vec (concat (take head parts) [colour-key] (drop head parts))))
     parts))
 
-(def ^:dynamic *figure-sink*
-  "An atom, or nil. When set, the figures the build wants are recorded in it, each by its number
-  as {:lines :mermaid?}, and none is read: the build checks everything but that the figures are present."
-  nil)
-
-(defn- figure-renderer [number]
-  (fn [lines form]
-    (let [n (vswap! number inc)
-          name (str "fig-" n ".svg")
-          file (when *figures-dir* (fs/path *figures-dir* name))
-          unavailable (fn [reason]
-                        (*record-render-finding* (str "figure " name " unavailable")
-                                                 (str (if (= :mermaid form) "Mermaid" "Figure")
-                                                      " source retained (" reason ")"))
-                        (str "<pre class=\""
-                             (if (= :mermaid form) "mermaid-fallback" "figure-fallback")
-                             "\"><code>" (esc (str/join "\n" lines)) "</code></pre>"))]
-      (if *figure-sink*
-        (do (swap! *figure-sink* assoc n {:lines (vec lines) :mermaid? (= :mermaid form)}) "")
-        (if (and file (fs/exists? file))
-          (try
-            (illustration-el (slurp (str file) :encoding "UTF-8") (str "f" n "-"))
-            (catch clojure.lang.ExceptionInfo e (unavailable (ex-message e)))
-            (catch java.io.IOException e (unavailable (ex-message e))))
-          (unavailable "SVG not found"))))))
-
-(defn- unused-figures [number]
-  (when (and *figures-dir* (not *shared-figure-counter*) (fs/directory? *figures-dir*))
-    (seq (sort (filter #(> % number)
-                       (keep #(some->> (re-matches #"fig-(\d+)\.svg" (str (fs/file-name %)))
-                                       second parse-long)
-                             (fs/list-dir *figures-dir*)))))))
-
-(defn- unused-figure-message [unused number]
-  (str "figure " (str/join ", " (map #(str "fig-" % ".svg") unused))
-       " has no figure in the page, which numbers " number " figures"))
-
-(defn- report-unused-figures! [number]
-  (try
-    (when-let [unused (unused-figures number)]
-      (*record-render-finding* "unused figure warning" (unused-figure-message unused number)))
-    (catch java.io.IOException error
-      (*record-render-finding* "figure check could not finish" (ex-message error)))))
-
 (declare page-renderers)
 
 (defn- front-matter-type [line]
@@ -2301,15 +2115,13 @@
       (body-html [:p text])))
 
 (defn- markdown-page [lines code {:keys [module-title front-html]}]
-  (let [number (volatile! 0)
-        render-figure (figure-renderer number)
-        bodies (->> lines markdown-chunks
+  (let [bodies (->> lines markdown-chunks
                     (mapcat #(split-chunk % :page))
                     vec)
-        title-index (when-not module-title
-                      (first (keep-indexed (fn [i [kind line]]
-                                            (when (and (= :heading kind) (str/starts-with? line "# ")) i))
-                                          bodies)))
+        heading-index (first (keep-indexed (fn [i [kind line]]
+                                             (when (and (= :heading kind) (str/starts-with? line "# ")) i))
+                                           bodies))
+        title-index (when-not module-title heading-index)
         page-title (or module-title (some->> title-index (get bodies) second markdown-heading second))
         parts (concat
                ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"]
@@ -2325,26 +2137,20 @@
                                  (str "<h1 class=\"book-title\">" (inline text) "</h1>")
                                  (str "<" tag ">" (inline text) "</" tag ">")))
                     :rule "<hr>"
-                    :code (let [[language lines] body]
-                            (cond
-                              (= "mermaid" language) (render-figure lines :mermaid)
-                              (and (= "figure" language) (try (read-figure lines) (catch Exception _ nil)))
-                              (render-figure lines :markdown)
-                              :else (code-html (if (= "" language) "text" language) lines)))
-                    :p (if (and title-index (= i (inc title-index)) (str/starts-with? body "Created by"))
-                         (str "<p class=\"book-subtitle\">" (inline body) "</p>")
+                    :code (body-html block)
+                    :p (if (and heading-index (= i (inc heading-index)) (str/starts-with? body "Created by"))
+                         (str "<p class=\"book-subtitle\">" (inline (book-check/creator-byline body)) "</p>")
                          (markdown-paragraph body))
                     (body-html block)))
                 bodies))
         html (str (str/join "\n" parts) "\n" code)]
-    {:html html :numbered-figures @number}))
+    html))
 
 (defn render-edit
   ([src code] (render-edit src code flush-para))
   ([src code read-root-paragraph] (render-edit src code read-root-paragraph {}))
   ([src code read-root-paragraph front-matter]
   (let [images (volatile! *proposal-images*)
-        nfig (or *shared-figure-counter* (volatile! 0))
         heading-where (volatile! nil)
         ;; the number of the proposal last opened, which a ruling card carries as its value
         proposal-number (volatile! nil)
@@ -2357,10 +2163,6 @@
         proposed-next? (fn [i] (= [:proposed] (get bs (inc i))))
         file-next? (fn [i] (let [[kind ls] (get bs (if (proposed-next? i) (+ i 2) (inc i)))]
                              (and (= :para kind) (str/starts-with? (first ls) "File: "))))
-        render-fig (figure-renderer nfig)
-        show-fig #(render-fig % :legacy)
-        show-mermaid #(render-fig % :mermaid)
-        module-figures (fn [drawing] {:drawing drawing :mermaid show-mermaid})
         out (atom [])
         target (volatile! nil)
         in-article (volatile! false)
@@ -2572,7 +2374,8 @@
                         (append! (str "<section class=\"rulings\"><ol><li" (when n (str " value=\"" n "\"")) "><p>" (inline text) "</p>")))
                       (vreset! rulings true)
                       (vreset! pending-close false))
-                  (emit (str (if subtitle? "<p class=\"book-subtitle\">" "<p>") (inline text) "</p>")))))))
+                  (emit (str (if subtitle? "<p class=\"book-subtitle\">" "<p>")
+                             (inline (if subtitle? (book-check/creator-byline text) text)) "</p>")))))))
             )))
         ]
     (doseq [[i b] (map-indexed vector bs)]
@@ -2625,7 +2428,7 @@
         (let [[_ state from to body] b
               ;; the passage is built in order: its added lines, a heading among them,
               ;; under the addition margin in place of the move's own
-              inner (binding [*shared-figure-counter* nfig *move-context* true]
+              inner (binding [*move-context* true]
                       (str/join "\n"
                                 (for [[kind lines] (move-segments body)
                                       :let [html (render-edit (str/join "\n" lines) "")]
@@ -2664,6 +2467,7 @@
               _ (vreset! module-first false)
               ;; A module view of a code file holds the file as it stands, in its language.
               code-file? (and @in-module (not @module-md) (not= raw-lang "figure"))
+              chart? (mermaid-language? raw-lang)
               lang (cond md? "text"
                          (and code-file? (= raw-lang "text")) (file-language @module-file)
                          :else raw-lang)]
@@ -2672,62 +2476,19 @@
                     *rendered-ethos-reference* (if (or @in-article *move-context*) *ethos-zero* *ethos-zero-real*)]
           (when (and @rulings @pending-close) (close-rulings true))
           (cond
-            ;; A removed Mermaid fence is drawn under its removal margin.
-            (and (in-change?) (removed-mermaid lang lines))
-            (if *whole-module-replacement*
-              (emit-panels (text-panels (removed-mermaid lang lines) true))
-              (emit (str "<div class=\"diff\">"
-                         (panel "-" [:fig (show-mermaid (removed-mermaid lang lines))]) "</div>")))
+            chart?
+            (emit (chart-change-html lines))
 
-            ;; a figure proposed for the module it will live in: all + is added, all - removed
-            (and (or (in-change?) (= raw-lang "mermaid")) (signed-figure lang lines))
-            (let [[sign stripped] (signed-figure lang lines)]
-              (emit (str "<div class=\"diff\">"
-                         (panel sign [:fig ((if (= lang "mermaid") show-mermaid show-fig) stripped)])
-                         "</div>")))
-
-            (and (= lang "figure") (try (read-figure lines) (catch Exception _ nil)))
-            (emit (show-fig lines))
-
-            ;; a figure changed in some lines: the old figure whole under the removed margin,
-            ;; then the new figure whole under the added margin
-            (and (= raw-lang "mermaid") (book-check/changed-mermaid-sides lines))
-            (let [[old new] (book-check/changed-mermaid-sides lines)]
-              (emit (str "<div class=\"diff\">" (panel "-" [:fig (show-mermaid old)])
-                         (panel "+" [:fig (show-mermaid new)]) "</div>")))
-
-            ;; A whole module replacement can pair an old Mermaid fence with
-            ;; newly added non-Mermaid text.  It is a textual replacement, not
-            ;; a changed figure: never number or validate the obsolete drawing.
-            (and (= raw-lang "mermaid")
-                 (some #(str/starts-with? % "- ") lines)
-                 (some #(str/starts-with? % "+ ") lines)
-                 (not-any? #(and (str/starts-with? % "+ ")
-                                 (re-find #"(?:flowchart|graph|sequenceDiagram|stateDiagram|classDiagram|erDiagram|journey|gantt|pie|gitGraph)\b"
-                                          (subs % 2)))
-                           lines))
+            ;; A diff fence is prose under the changes, and may contain an authored fence.
+            (= raw-lang "diff")
             (emit-panels (text-panels lines true))
 
-            ;; a Mermaid flowchart is a diagram: shown as its fig-N.svg
-            (and (= raw-lang "mermaid") (some signed-line? lines))
-            (do (*record-render-finding* "figure source retained" "mixed Mermaid change")
-                (emit (literal-html lines)))
-
-            (= raw-lang "mermaid")
-            (emit (show-mermaid lines))
-
-            ;; A diff fence is prose: its lines are text under their margins, unwrapped.
-            ;; Only a fenced block inside it is code.
-            (and (= raw-lang "diff") (not-any? #(re-find #"^(?:[+-] |  )?\s*```mermaid" %) lines))
-            (emit-panels (binding [*figures* (module-figures show-mermaid)] (text-panels lines true)))
-
-            ;; a proposal's unchanged lines, written outside a fence, are panels of the change
             (and per-line (not-any? signed-line? lines))
-            (emit-panels (binding [*figures* (module-figures show-mermaid)] (text-panels lines true)))
+            (emit-panels (text-panels lines true))
 
-            ;; A drawing takes its numbered SVG when present, otherwise keeps its source.
-            (and (not md?) (not-any? signed-line? lines) (drawing? lines))
-            (emit (show-fig lines))
+            ;; Legacy drawings retain the authored drawing text, not a generated SVG.
+            (and (not md?) (not-any? signed-line? lines) (or (= lang "figure") (drawing? lines)))
+            (emit (code-html lang lines))
 
             ;; A text fence in a moved block is the moved text word for word: its + and - lines
             ;; are its own words, not a change.
@@ -2744,18 +2505,11 @@
             (or (and module-sheet? (or md? (not (diagram? lines))))
                 (and md? (or (not (in-change?)) (not-any? signed-line? lines))))
             (emit (str "<div class=\"markdown\">"
-                       (binding [*figures* (module-figures show-fig)] (markdown-html lines)) "</div>"))
+                       (markdown-html lines) "</div>"))
 
             (and (:bare (meta b)) @in-module (not-any? signed-line? lines)
                  (bare-code-language lines))
             (emit (code-html (bare-code-language lines) lines))
-
-            (and (= lang "text") (not-any? signed-line? lines) (diagram? lines))
-            (emit (show-fig lines))
-
-            ;; Bare vertical arrow chains in old sheets have no box border.
-            (and (:bare (meta b)) (not @in-article) (not @in-module) (bare-arrow-chain? lines))
-            (emit (show-fig lines))
 
             (and (= lang "text") (not-any? signed-line? lines))
             ;; An unsigned fence that is no diagram is a block of code or file text: kept as written.
@@ -2766,10 +2520,9 @@
             (emit (signed-code-html (guess-code-language (unsign-lines lines)) lines))
 
             (= lang "text")
-            (emit-panels (binding [*figures* (module-figures show-mermaid)]
-                           (text-panels lines (= :per-line per-line)
-                                        (when (and *proposal-images* @module-md (in-change?) (= :per-line per-line))
-                                          take-proposal-image))))
+            (emit-panels (text-panels lines (= :per-line per-line)
+                                     (when (and *proposal-images* @module-md (in-change?) (= :per-line per-line))
+                                       take-proposal-image)))
 
             ;; Code written as a change: wholly added or removed takes one margin;
             ;; mixed, each side is highlighted whole and the lines interleave.
@@ -2786,42 +2539,34 @@
     (close-record)
     (when @in-module (append! "</article>"))
     (when @in-article (append! "</article>"))
-    (report-unused-figures! @nfig)
     (str (str/join "\n" (cond-> @out (not *move-context*) with-colour-key)) "\n" code))))
 
-(defn- render-directory [directory {:keys [source images whole-module-replacement? front-matter]} code]
+(defn- render-directory [directory {:keys [source images front-matter]} code]
   (binding [*source-path* directory
             *proposal-images* (not-empty (group-by (juxt :module :sign :text) images))
-            *changed-ethos-is-fragment* true
-            *whole-module-replacement* whole-module-replacement?]
+            *changed-ethos-is-fragment* true]
     (render-edit source code flush-para front-matter)))
 
 (defn- probe-directory [directory root prior]
-  (let [sink (atom (sorted-map))
-        plan (book-proposal/directory-page directory root prior)
+  (let [plan (book-proposal/directory-page directory root prior)
         code (slurp (str (fs/path script-dir "book-code.html")) :encoding "UTF-8")
-        slots (binding [*figure-sink* sink
+        charts (volatile! [])
+        slots (binding [*record-chart* #(vswap! charts conj %)
                         *record-render-finding* (fn [_ _])
                         *proposal-image-html* (fn [{:keys [slot]}]
                                                 (str "<span data-proposal-image-slot=\"" slot "\"></span>"))]
                 (render-directory directory plan code))]
-    {:slots slots :images (:images plan) :manifest (:manifest plan) :figures @sink}))
-
-(defn directory-figures
-  "The figures the page of a proposal directory wants, {number {:lines :mermaid?}} in the
-  builder's own numbering. Numbered SVGs are not read; the projection verifies
-  the authored files and PNG placements when planning the drawings."
-  ([directory] (directory-figures directory book-proposal/repository-root))
-  ([directory root] (directory-figures directory root nil))
-  ([directory root prior] (:figures (probe-directory directory root prior))))
+    {:slots slots :charts @charts :images (:images plan) :manifest (:manifest plan)}))
 
 (defn directory-page-faults
-  "Check the source build, with numbered figures taken as present, and optionally the built artifact."
+  "Check a directory projection and optionally its built artifact."
   ([directory artifact] (directory-page-faults directory artifact nil))
+  ([directory artifact prior style]
+   (binding [*chart-style* style] (directory-page-faults directory artifact prior)))
   ([directory artifact prior]
    (try
-     (let [{:keys [slots images manifest]} (probe-directory directory book-proposal/repository-root prior)
-           findings (book-check/check-built-page slots)]
+     (let [{:keys [slots charts images manifest]} (probe-directory directory book-proposal/repository-root prior)
+           findings (into (book-check/check-built-page slots) (chart-faults charts))]
        (if artifact
          (let [actual (try
                         (when (fs/regular-file? artifact) (slurp artifact :encoding "UTF-8"))
@@ -2830,7 +2575,9 @@
              (into findings
                    (concat (book-check/check-built-page actual)
                            (book-check/check-publication-form manifest actual)
-                           (book-check/check-proposal-artifact images slots actual)))
+                           (book-check/check-proposal-artifact images slots actual)
+                           (when (not= (mapv :source charts) (book-check/mermaid-sources actual))
+                             [{:reason "proposal-artifact-mermaid-mismatch"}])))
              (conj findings {:reason "proposal-artifact-unreadable-or-empty" :artifact artifact})))
          findings))
      (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
@@ -2854,9 +2601,7 @@
     (flush-para lines)))
 
 (defn- render-prose-page [body code options]
-  (let [{:keys [html numbered-figures]} (markdown-page body code options)]
-    (report-unused-figures! numbered-figures)
-    html))
+  (markdown-page body code options))
 
 (def ^:private page-renderers
   {"Plain" render-prose-page
@@ -2878,6 +2623,16 @@
          (when (and front-html (not whole-module?)) (str front-html "\n"))
          (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body))
                  code (when whole-module? {:module-title module-title :front-html front-html})))))
+
+(defn file-chart-faults
+  "Validate the charts emitted for this file by the same renderer as the CLI."
+  [source path style]
+  (let [charts (volatile! [])]
+    (binding [*record-chart* #(vswap! charts conj %)
+              *chart-style* style
+              *source-path* path *record-render-finding* (fn [_ _])]
+      (build source ""))
+    (chart-faults @charts)))
 
 (defn- build-directory [directory root prior code]
   (let [{:keys [findings literal-source] :as page}
@@ -2928,22 +2683,29 @@
       (System/exit 0))
     (when (< (count args) 2)
       (binding [*out* *err*]
-        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
+        (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--chart-style FILE] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
+      (System/exit 1))
+    (when (some #{"--figures"} (drop 2 args))
+      (binding [*out* *err*] (println "book-build: --figures is retired; Mermaid is drawn by the artifact platform"))
       (System/exit 1))
     (let [[src-path out-path] args
           ci (.indexOf args "--code")
           code-path (if (>= ci 0)
                       (get args (inc ci))
                       (str (fs/path script-dir "book-code.html")))
-          fi (.indexOf args "--figures")
           ei (.indexOf args "--ethos-zero")
           ri (.indexOf args "--ethos-zero-real")]
       (binding [*source-path* src-path
-                *figures-dir* (when (>= fi 0) (get args (inc fi)))
                 *ethos-zero* (if (>= ei 0) (get args (inc ei)) configured-ethos-zero)
                 *ethos-zero-real* (if (>= ri 0) (get args (inc ri)) configured-ethos-zero)]
-        (try
-          (publish! src-path out-path code-path (drop 2 args))
+      (try
+          (let [style-flags (keep-indexed (fn [i flag] (when (= "--chart-style" flag) i)) (drop 2 args))
+                path (when-let [i (first style-flags)] (get args (+ i 3)))]
+            (when (or (> (count style-flags) 1)
+                      (and (seq style-flags) (or (str/blank? path) (str/starts-with? path "--"))))
+              (throw (ex-info "chart-style-path-required" {})))
+            (binding [*chart-style* (book-chart-style/read-style path)]
+              (publish! src-path out-path code-path (drop 2 args))))
           (catch clojure.lang.ExceptionInfo error
             (report-finding! "could not build" (ex-message error))
             (System/exit 1))

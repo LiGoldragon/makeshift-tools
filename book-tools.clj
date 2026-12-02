@@ -158,11 +158,9 @@
        "       book-tools new DIRECTORY REPOSITORY MODULE [--title TITLE] [--creator MODEL] [--kind Proposal|Review] [--root DIRECTORY]\n"
        "       book-tools remove DIRECTORY MODULE [--title TITLE] [--creator MODEL] [--kind Proposal|Review] [--root DIRECTORY]\n"
        "       book-tools creator DIRECTORY MODEL      (names the creator of a directory already made)\n"
-       "       book-tools drawer DIRECTORY MODEL      (records the model that drew the page)\n"
        "       book-tools replace COPY OLD NEW      (OLD and NEW are files; - is standard input)\n"
        "       book-tools land DIRECTORY [--root DIRECTORY]\n"
        "       book-tools source DIRECTORY [--root DIRECTORY]      (prints the book source the builder reads)\n"
-       "       book-tools figures DIRECTORY OUTDIR      (writes each figure the builder wants as fig-N.mmd, or fig-N.txt for a drawing)\n"
        "       book-tools start SOURCE TITLE MODULE... | edit SOURCE MODULE ANCHOR --after | --replace-old OLD --replace-new NEW"))
 
 (defn split-options
@@ -187,8 +185,8 @@
   (let [prior (book-proposal/prior-options arguments)
         [arguments options] (split-options arguments)
         root (or (:root options) book-proposal/repository-root)]
-    (when (and prior (not (#{"source" "figures"} command)))
-      (refuse "prior-proposal-requires-source-or-figures"))
+    (when (and prior (not= "source" command))
+      (refuse "prior-proposal-requires-source"))
     (case command
       "copy" (let [[directory & modules] arguments]
                (doseq [path (book-proposal/copy! directory modules options root)] (println "Copied:" path)))
@@ -201,21 +199,10 @@
       "creator" (let [[directory creator] arguments]
                   (when-not (and directory creator) (refuse usage))
                   (println "Creator:" (book-proposal/set-creator! directory creator)))
-      "drawer" (let [[directory drawer & extra] arguments]
-                 (when-not (and directory drawer (empty? extra)) (refuse usage))
-                 (println "Drawer:" (book-proposal/set-drawer! directory drawer)))
       "replace" (let [[copy old new] arguments]
                   (when-not (and copy old new) (refuse usage))
                   (when (= "-" old new) (refuse "Only one of OLD and NEW may be standard input."))
                   (println "Replaced in:" (book-proposal/replace! copy (read-replacement-text old) (read-replacement-text new))))
-      "figures" (let [[directory output] arguments]
-                  (when-not (and directory output) (refuse usage))
-                  (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-build.clj")))
-                  (fs/create-dirs output)
-                  (doseq [[number {:keys [lines mermaid?]}] ((resolve 'book-build/directory-figures) directory root prior)
-                          :let [file (str (fs/path output (str "fig-" number (if mermaid? ".mmd" ".txt"))))]]
-                    (spit file (str (str/join "\n" lines) "\n") :encoding "UTF-8")
-                    (println "Figure:" file)))
       "source" (let [[directory] arguments]
                  (when-not directory (refuse usage))
                  (print (book-proposal/directory-source directory root prior)))
@@ -227,7 +214,7 @@
   (try
     (let [[command path & more] args]
       (when-not path (refuse usage))
-      (if (#{"copy" "new" "remove" "creator" "drawer" "replace" "land" "source" "figures"} command)
+      (if (#{"copy" "new" "remove" "creator" "replace" "land" "source"} command)
         (do (proposal-command command (rest args)) 0)
       (do
       (case command

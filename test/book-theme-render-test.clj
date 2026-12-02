@@ -22,7 +22,6 @@
 (def source
   (str "Presentation.{ «Colours» Proposal }\n\n# Colours\n\nCreated by Fable.\n\n"
        "## psyche-belief › vision/remembering.md\n\nA module as it stands.\n\n"
-       "```mermaid\nflowchart TB\n    a[\"living content\"] -- \"passes to\" --> b[\"fresh flow\"]\n```\n\n"
        "### Proposal 1: Remembering · psyche-belief › vision/remembering.md\n\n"
        "::: shown\npsyche-belief › vision/remembering.md\n"
        "All flows are one subjectivity; this is the reason behind\n"
@@ -31,14 +30,12 @@
        "reaching the transcript directly.\n:::\n\n"
        "+ Remembering reaches every permaflow.\n\n"
        "```datom\n+ " long-code "\n```\n\n"
-       "```mermaid\n+ flowchart TB\n+     f[\"a flow\"] -- \"remembers\" --> t[\"a transcript\"]\n```\n"))
+       "```text\n+ this is an example\n```\n"))
 
 (defn page []
   (let [dir (fs/create-temp-dir {:prefix "book-theme-figs-"})]
     (try
-      (fs/copy (fs/path figures "white-boxes.svg") (fs/path dir "fig-1.svg"))
-      (fs/copy (fs/path figures "black-current-colour.svg") (fs/path dir "fig-2.svg"))
-      (binding [book-build/*figures-dir* (str dir) book-build/*highlight* false]
+      (binding [book-build/*highlight* false]
         (book-build/render-edit source (book-build/read-text (fs/path root "book-code.html"))))
       (finally (fs/delete-tree dir)))))
 
@@ -46,14 +43,11 @@
   const probe = (prop, value) => { const d = document.createElement('div'); d.style[prop] = value; document.body.appendChild(d);
     const c = getComputedStyle(d)[prop]; d.remove(); return c; };
   const fg = probe('color', 'var(--fg)'), surface = probe('color', 'var(--chip)');
-  const paints = [...document.querySelectorAll('.figure svg *')]
-    .filter(e => ['text','tspan','line','path','polyline','polygon','rect','circle','ellipse'].includes(e.tagName))
-    .map(e => { const s = getComputedStyle(e); return { tag: e.tagName, fill: s.fill, stroke: s.stroke }; });
   const shown = document.querySelector('.shown'); const prose = shown.querySelector('.markdown');
   const pre = document.querySelector('pre:has(>code.language-datom)');
   const key = document.querySelector('.key'); const firstSheet = document.querySelector('.module, .proposal');
   const bg = s => { const e = document.querySelector(s); return e ? getComputedStyle(e).backgroundColor : null; };
-  return { fg, surface, paints,
+  return { fg, surface,
     proseFont: getComputedStyle(prose || shown).fontFamily, proseMono: !!shown.querySelector('pre, code[class*=language-]'),
     shownFits: shown.scrollWidth <= shown.clientWidth, proseLines: prose && Math.round(prose.getBoundingClientRect().height / parseFloat(getComputedStyle(prose).lineHeight)),
     preScrolls: pre.scrollWidth > pre.clientWidth, preRight: pre.getBoundingClientRect().right,
@@ -101,13 +95,6 @@
                         w #(str % ", " scheme)
                         paints (get m "paints")]]
             (is (> (Math/abs (- (lightness fg) (lightness surface))) 60) (w "ink and surface stand apart"))
-            (is (seq paints) (w "the figures are on the page"))
-            (doseq [{tag "tag" fill "fill" stroke "stroke"} paints]
-              (is (contains? #{fg surface "none"} fill) (w (str tag " fill " fill " is the page's ink, its surface or none")))
-              (is (contains? #{fg "none"} stroke) (w (str tag " stroke " stroke " is the page's ink or none"))))
-            (is (every? #(= fg (get % "fill")) (filter #(= "text" (get % "tag")) paints)) (w "every label is in the page text colour"))
-            (is (every? #(= fg (get % "stroke")) (filter #(#{"line" "polyline"} (get % "tag")) paints)) (w "every arrow is in the page text colour"))
-            (is (some #(= surface (get % "fill")) (filter #(= "rect" (get % "tag")) paints)) (w "a white box takes the page surface"))
             (is (not (get m "proseMono")) (w "the excerpt of a prose module holds no code block"))
             (is (not (re-find #"(?i)mono" (str (get m "proseFont")))) (w "the excerpt is in the prose font"))
             (is (get m "shownFits") (w "the excerpt never scrolls sideways"))

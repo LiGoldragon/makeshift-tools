@@ -1,9 +1,8 @@
 ;; Tests for book-build.clj. Run: bb test/book-build-test.clj
 ;; The two books in test/fixtures/books are rebuilt with the working-tree book-code.html
 ;; and compared byte for byte with their published html. The fixture covers
-;; Destroy/Archive records, a figure, rulings and lists; its expected page was
-;; produced by the former Python builder with the tail TAIL, all but its figure,
-;; which is checked by its parts.
+;; Destroy/Archive records, an authored ASCII drawing fence, rulings and lists;
+;; the fixture checks the source remains readable and never becomes generated SVG.
 (ns book-build-test
   (:require [clojure.test :refer [deftest is testing run-tests]]
             [clojure.string :as str]
@@ -40,6 +39,17 @@
 
 (defn change [md]
   (book-build/text-panels (str/split-lines md)))
+
+(defn stderr-of
+  "What the thunk writes to stderr."
+  [f]
+  (let [w (java.io.StringWriter.)]
+    (binding [*err* w] (f))
+    (str w)))
+
+(defn- built [md]
+  (binding [book-build/*ethos-check* (constantly nil)]
+    (book-build/render-edit md "")))
 
 (deftest one-word-changed
   (is (= "<div class=\"diff\"><div class=\"replacement\"><p>The <del>old</del><ins>new</ins> plan holds, for now.</p></div></div>"
@@ -81,52 +91,29 @@
 (def fixture-md
   "# Fixture & <book>\n\n<!-- hidden comment -->\nPresentation.{ Book Fixture }\n\n## Crystallization\n\nAn opening paragraph with `inline <code>` and\na second line & more.\n\n### Proposal 1: Figures & `records`\n\nFile: `skills/vision-x/SKILL.md`, (builds on `vision-y`)\n\n```text\n  ---\n  name: vision-x\n  ---\n  ## A heading kept as text\n  Unchanged context line\n- Removed line one\n- removed line two\n+ Added line with `code`\n+ # added heading\n```\n\n```text\n+-----------------------+\n| Flow                  |\n| with \"two\" lines      |\n+-----------------------+\n           |\n           | sends it's\n           | message\n           v\n+-----------------------+\n| Recipient             |\n+-----------------------+\n     |\n     | reads\n     v\n+-----------------------+\n| Log                   |\n+-----------------------+\n```\n\n**Destroy** the record `flows/aa/vision/x.md` below.\n\nFile: `flows/aa/vision/x.md`\n\n```text\n- A working instruction logged as vision.\n```\n\n**Archive**\n\n```text\n- An archived line.\n```\n\n**Destroy** with nothing following.\n\n```js\nconst x = 1 < 2 && \"y\";\n```\n\nRuling, one number per line:\n\n1. Approve.\n2. Reject:\n\n```text\n+ inside the ruling card\n```\n\nAfter the card.\n\n### Proposal 2: Second\n\nGroup heading\n3. Third choice\ncontinued here.\n4. Fourth choice\n\nRuling, one number per line:\n\n3. Yes\n4. No\n\n```python\nprint(\"tail\")\n```\n\nTrailing paragraph.\n")
 
-(def fixture-expected
-  "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Fixture &amp; &lt;book&gt;</title>\n<h1 class=\"book-title\">Fixture &amp; &lt;book&gt;</h1>\n<h2>Crystallization</h2>\n<p>An opening paragraph with <code>inline &lt;code&gt;</code> and a second line &amp; more.</p>\n<article class=\"proposal\"><header><h2>Figures &amp; <code>records</code></h2></header>\n<p class=\"target\"><code>skills/vision-x/SKILL.md</code></p><p>builds on <code>vision-y</code></p>\n<div class=\"diff\"><div class=\"ctx\"><div class=\"fm\"><div class=\"fm-label\">Front matter</div><dl><dt>Name</dt><dd>vision-x</dd></dl></div></div><div class=\"ctx\"><h4>A heading kept as text</h4></div><div class=\"ctx\"><p>Unchanged context line</p></div><div class=\"replacement\"><p><del>Removed</del><ins>Added</ins> line <del>one removed line two</del><ins>with <code>code</code></ins></p></div><div class=\"add\"><h3>added heading</h3></div></div>\n<div class=\"figure\">FIGURE</div>\n<div class=\"record destroy\"><p>the record <code>flows/aa/vision/x.md</code> below.</p>\n<p class=\"target\"><code>flows/aa/vision/x.md</code></p>\n<div class=\"del\"><p>A working instruction logged as vision.</p></div></div>\n<div class=\"record archive\">\n<div class=\"del\"><p>An archived line.</p></div></div>\n<div class=\"record destroy\"><p>with nothing following.</p>\n<pre><code class=\"language-javascript\">const x = 1 &lt; 2 &amp;&amp; \"y\";</code></pre>\n<section class=\"rulings\"><ol><li value=\"1\"><p>Ruling, one number per line:</p><ol class=\"choices\" start=\"1\"><li>Approve.</li><li>Reject:</li></ol><div class=\"add\"><p>inside the ruling card</p></div></div><p>After the card.</p></li></ol></section>\n</article>\n<article class=\"proposal\"><header><h2>Second</h2></header>\n<p>Group heading</p>\n<ol class=\"choices\" start=\"3\" style=\"counter-reset:choice 2\"><li>Third choice continued here.</li><li>Fourth choice</li></ol>\n<section class=\"rulings\"><ol><li value=\"2\"><p>Ruling, one number per line:</p><ol class=\"choices\" start=\"3\" style=\"counter-reset:choice 2\"><li>Yes</li><li>No</li></ol></li></ol></section><pre><code class=\"language-python\">print(\"tail\")</code></pre><p>Trailing paragraph.</p>\n</article>\nTAIL\n")
-
-(def illustration
-  (str "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" "
-       "viewBox=\"0 0 360 520\" width=\"360\" height=\"520\" onload=\"evil()\">"
-       "<script>alert(1)</script><a href=\"https://evil.example/x\"><rect id=\"keep\" width=\"10\" height=\"10\" onclick=\"evil()\"/></a>"
-       "<use xlink:href=\"http://evil.example/y.svg#a\"/><use href=\"#keep\"/>"
-       "<image href=\"data-not-allowed\"/><foreignObject><p>x</p></foreignObject><text>One</text><text>sends</text><text>Two</text>"
-       "<line x1=\"5\" y1=\"5\" x2=\"5\" y2=\"50\" marker-end=\"url(#head)\"/></svg>"))
-
-(defn with-figures [files f]
-  (let [dir (fs/create-temp-dir)]
-    (try (doseq [[n body] files] (spit (str (fs/path dir n)) body))
-         (binding [book-build/*figures-dir* (str dir)] (f))
-         (finally (fs/delete-tree dir)))))
-
-(defn faithful
-  "An illustrator's SVG carrying these texts and this many arrows (marker-end)."
-  [arrows & texts]
-  (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 239 100\"><g id=\"DRAWN\">"
-       (apply str (map #(str "<text>" (book-build/esc %) "</text>") texts))
-       (apply str (repeat arrows "<line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"9\" marker-end=\"url(#h)\"/>"))
-       "</g></svg>"))
-
-;; The figures of the sketches below, each keeping every label and arrow.
-(def fixture-fig (faithful 2 "Flow" "with \"two\" lines" "sends it's" "message" "Recipient" "reads" "Log"))
-(def one-two (faithful 1 "One" "sends" "Two"))
-(def red-blue (faithful 1 "Red" "Blue"))
-(def a-to-b (faithful 1 "a" "to" "b"))
-(def box-a (faithful 0 "a"))
-
-(deftest fixture-records-and-figure
-  (let [page (with-figures {"fig-1.svg" fixture-fig} #(book-build/render-edit fixture-md "TAIL\n"))
-        fig (re-find #"(?s)<div class=\"figure\"[^>]*>.*?</svg></div>" page)]
-    (is (str/includes? page (str "<h1 class=\"book-title\">Fixture &amp; &lt;book&gt;</h1>\n" book-build/colour-key "\n"))
-        "the key follows the title")
-    (is (= fixture-expected (-> page (str/replace fig "<div class=\"figure\">FIGURE</div>")
-                                (str/replace (str book-build/colour-key "\n") ""))))
-    (is (str/includes? fig "id=\"f1-DRAWN\"") "the figure is the supplied fig-1.svg, its ids its own")
-    (is (not (str/includes? page "+-----")) "the sketch is not drawn")))
+(deftest fixture-records-and-literal-drawing-source
+  (let [html (book-build/render-edit fixture-md "TAIL\n")]
+    (is (str/includes? html "<h1 class=\"book-title\">Fixture &amp; &lt;book&gt;</h1>"))
+    (is (str/includes? html "class=\"record destroy\""))
+    (is (str/includes? html "class=\"record archive\""))
+    (is (str/includes? html "A working instruction logged as vision."))
+    (is (str/includes? html "An archived line."))
+    (is (str/includes? html "| Flow"))
+    (is (str/includes? html "| Recipient"))
+    (is (not (str/includes? html "<svg")))
+    (is (not (str/includes? html "class=\"figure\"")))))
 
 (deftest fixture-output-has-no-trailing-whitespace
-  (is (nil? (re-find #"(?m)[ \t]+$" (with-figures {"fig-1.svg" fixture-fig} #(book-build/render-edit fixture-md "TAIL\n")))))
+  (is (nil? (re-find #"(?m)[ \t]+$" (book-build/render-edit fixture-md "TAIL\n"))))
   (is (nil? (re-find #"(?m)[ \t]+$"
                      (book-build/render-edit "```clj\nx\n- a\n-\n+ a\n+\n```\n" "")))))
+
+(deftest mermaid-source-is-rendered-as-an-escaped-pre
+  (let [source (str "# B\n\n```mermaid\nflowchart LR\n  a[\"<a>\"] --> b\n```\n")
+        html (book-build/render-edit source "")]
+    (is (str/includes? html "<pre class=\"mermaid\">flowchart LR\n  a[\"&lt;a&gt;\"] --&gt; b</pre>"))
+    (is (not (str/includes? html "<svg")))
+    (is (not (str/includes? html "fig-1.svg")))))
 
 (deftest table-in-a-proposal-is-a-table
   (let [html (book-build/render-edit (str "### Proposal 1: x\n\n| a | b |\n|:---|---:|\n| 1 | 2 |\n\n"
@@ -203,106 +190,42 @@
   (str "```text\n+-------+\n| One   |\n+-------+\n    |\n    | sends\n    v\n+-------+\n| Two   |\n+-------+\n```\n\n"
        "```text\n+-------+\n| Red   |\n+-------+\n    |\n    v\n+-------+\n| Blue  |\n+-------+\n```\n"))
 
-(deftest illustration-replaces-the-nth-figure
-  (let [html (with-figures {"fig-1.svg" illustration "fig-2.svg" red-blue} #(book-build/render-edit sketch-md ""))
-        figs (re-seq #"(?s)<div class=\"figure\"[^>]*>.*?</div>" html)]
-    (is (= 2 (count figs)))
-    (is (str/includes? (first figs) "url(#head)") "figure 1 is the illustration")
-    (is (not (str/includes? html "| One")) "the sketch is not shown")
-    (is (str/includes? (first figs) "width=\"100%\"") "scaled to the container")
-    (is (str/includes? (first figs) "viewBox=\"0 0 360 520\""))
-    (is (str/includes? (first figs) "padding-bottom:144.44%") "the container holds the aspect height")
-    (is (str/includes? (second figs) "DRAWN") "figure 2 is fig-2.svg")))
-
-(deftest illustration-is-sanitized
-  (let [html (with-figures {"fig-1.svg" illustration} #(book-build/render-edit (first (str/split sketch-md #"\n\n")) ""))
-        fig (re-find #"(?s)<div class=\"figure\"[^>]*>.*?</div>" html)]
-    (is (not (re-find #"(?i)<script|alert|onload|onclick|evil|foreignObject|<\?xml" fig)))
-    (is (not (re-find #"https?://[^\"]*evil" fig)))
-    (is (str/includes? fig "xmlns=\"http://www.w3.org/2000/svg\"") "the namespace stays")
-    (is (str/includes? fig "<use href=\"#f1-keep\"/>") "an internal reference stays, to the figure's own id")
-    (is (str/includes? fig "id=\"f1-keep\""))))
-
-(defn refusal
-  "The message of the refusal, or nil when the build succeeds."
-  [md]
-  (try (book-build/render-edit md "") nil (catch clojure.lang.ExceptionInfo e (ex-message e))))
-
-(defn stderr-of
-  "What the thunk writes to stderr."
-  [f]
-  (let [w (java.io.StringWriter.)]
-    (binding [*err* w] (f))
-    (str w)))
-
-(deftest diagram-without-figure-retains-its-source
-  (let [err (stderr-of #(with-figures {} (fn [] (book-build/render-edit sketch-md ""))))]
-    (is (= (str "book-build: figure fig-1.svg unavailable: Figure source retained (SVG not found)\n"
-                "book-build: figure fig-2.svg unavailable: Figure source retained (SVG not found)\n") err)
-        "one line for each figure"))
-  (let [html (with-figures {} #(book-build/render-edit sketch-md ""))]
-    (is (string? html) "the build succeeds")
-    (is (str/includes? html "figure-fallback") "the authored sketch remains"))
-  (is (str/includes? (stderr-of #(with-figures {"fig-2.svg" red-blue} (fn [] (book-build/render-edit sketch-md "")))) "fig-1.svg"))
-  (is (str/includes? (stderr-of #(with-figures {"fig-1.svg" one-two} (fn [] (book-build/render-edit sketch-md "")))) "fig-2.svg"))
-  (is (= "" (stderr-of #(with-figures {"fig-1.svg" one-two "fig-2.svg" red-blue} (fn [] (book-build/render-edit sketch-md "")))))
-      "figures found: nothing on stderr")
-  (is (str/includes? (stderr-of #(book-build/render-edit sketch-md "")) "fig-1.svg") "no --figures directory")
-  (is (nil? (refusal "### Proposal 1: x\n\n```\n+-------+\n| One   |\n+-------+\n    |\n    v\n+-------+\n| Two   |\n+-------+\n```\n")))
-  (is (nil? (refusal "```figure\n{:nodes [{:id 1 :label \"a\"} {:id 2 :label \"b\"}] :edges [{:from 1 :to 2}]}\n```\n"))))
-
-(deftest unboxed-arrow-chain-is-a-diagram
-  (let [chain "```\n Ethos\n   | specifies\n   v\n Nexus\n   | then\n   v\n Flow\n```\n"]
-    (is (str/includes? (stderr-of #(refusal chain)) "fig-1.svg") "an unlabelled fence outside a proposal is a diagram")
-    (let [html (with-figures {"fig-1.svg" (faithful 2 "Ethos" "specifies" "Nexus" "then" "Flow")} #(book-build/render-edit chain ""))]
-      (is (str/includes? html "DRAWN") "it is replaced by fig-1.svg")
-      (is (not (str/includes? html "<pre")) "the sketch is not shown as code")))
-  (is (nil? (binding [book-build/*ethos-check* (constantly nil)]
-               (refusal "```ethos\n Ethos\n   | specifies\n   v\n Nexus\n```\n")))
-      "a labelled fence stays code")
-  (is (nil? (refusal "### Proposal 1: x\n\n```\n Ethos\n   |\n   v\n Nexus\n```\n")) "inside a proposal an unboxed fence stays code"))
-
-(deftest the-builder-renders-a-figure-as-given
-  (let [one-sends-two (first (str/split sketch-md #"\n\n"))
-        render (fn [svg] (with-figures {"fig-1.svg" svg} #(book-build/render-edit one-sends-two "")))]
-    (doseq [svg [(faithful 0 "One" "sends" "Two") (faithful 1 "One" "Two") (faithful 1 "One" "sends" "Two" "Three")
-                 (faithful 2 "One" "sends" "Two")]]
-      (is (str/includes? (render svg) "DRAWN") "a figure that lost or added a word or an arrow is still shown"))
-    (is (= "" (stderr-of #(render (faithful 0 "One")))) "nothing is said of it")
-    (is (str/includes? (stderr-of #(with-figures {"fig-1.svg" "not an svg"} (fn [] (book-build/render-edit one-sends-two ""))))
-                       "fig-1.svg unavailable")
-        "an invalid SVG leaves its diagram source and one diagnostic")))
-
-(deftest cli-renders-what-it-is-given
-  (let [dir (fs/create-temp-dir)
-        source (str "---\ntype: ModuleEdit\n---\n\n### Proposal 1: Figures · repo › book.md\n\n+ Added.\n\n" sketch-md)
-        src (str (fs/path dir "b.md")) out (str (fs/path dir "b.html"))
-        bb #(apply clojure.java.shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) %&)]
-    (try (spit src source)
-         (let [r (bb src out)]
-           (is (= 0 (:exit r)) (:err r))
-           (is (= 2 (count (str/split-lines (:err r)))) "one line for each of the two missing figures")
-           (is (str/starts-with? (:err r) "book-build: figure fig-1.svg unavailable"))
-           (is (fs/exists? out) "the page is written"))
-         (let [fd (fs/create-dirs (fs/path dir "figs"))]
-           (spit (str (fs/path fd "fig-1.svg")) one-two) (spit (str (fs/path fd "fig-2.svg")) red-blue)
-           (let [r (bb src out "--figures" (str fd))]
-             (is (= 0 (:exit r)) (:err r))
-             (is (= "" (:err r)))
-             (is (str/includes? (slurp out) "DRAWN"))))
-         (let [r (bb (str (fs/path dir "missing.md")) out)]
-           (is (= 1 (:exit r)) "an unreadable source is an error")
-           (is (str/starts-with? (:err r) "book-build: ")))
-         (let [r (bb src (str (fs/path dir "no-such-dir" "b.html")))]
-           (is (= 1 (:exit r)) "an unwritable page is an error")
-           (is (str/starts-with? (:err r) "book-build: ")))
-         (finally (fs/delete-tree dir)))))
-
 (deftest code-and-signed-fences-need-no-figure
-  (is (nil? (refusal "### Proposal 1: x\n\n```\nlet a = 1;\nlet b = 2;\n```\n")))
-  (is (nil? (refusal "### Proposal 1: x\n\n```rust\nlet a = 1;\n```\n")))
-  (is (nil? (refusal "### Proposal 1: x\n\n```text\n- +-------+\n- | One   |\n- +-------+\n- |\n- v\n- +-------+\n- | Two   |\n- +-------+\n+ plain\n```\n"))
-      "a proposal's signed lines are code, not a diagram"))
+  (doseq [fence ["```\nlet a = 1;\nlet b = 2;\n```\n"
+                 "```rust\nlet a = 1;\n```\n"
+                 "```text\n- +-------+\n- | One   |\n- +-------+\n- |\n- v\n- +-------+\n- | Two   |\n- +-------+\n+ plain\n```\n"]]
+    (let [html (book-build/render-edit (str "### Proposal 1: x\n\n" fence) "")]
+      (is (not (re-find #"<svg|<pre class=\"mermaid\"|class=\"figure\"" html))))))
+
+(deftest unlabelled-fences-keep-code-and-legacy-drawings-literal
+  (let [render (fn [md] (binding [book-build/*ethos-check* (fn [t] (when-not (str/starts-with? t "Library") "no"))]
+                          (book-build/render-edit md "")))
+        in-module #(str "# B\n\n## mind-belief › knowledge/x.md\n\n" %)
+        datom "```\nLaunch.{ { Psyche Primary } «Draft» } ; one\nSucceeded\nStarted.7\n```\n"
+        sketch "```text\n+----------------+\n| a book         |\n+-------+--------+\n        | holds\n        v\n+-------+--------+\n| a section      |\n+----------------+\n```\n"
+        ethos "```\nLibrary\n[]\n```\n"
+        ethos-html (render (in-module ethos))
+        html (render (str "# B\n\n" datom "\n" sketch))]
+    (is (str/includes? html "Launch."))
+    (is (str/includes? (render (in-module datom)) "language-datom"))
+    (is (str/includes? ethos-html "language-ethos") "bare Ethos stays code")
+    (is (str/includes? html "| a book"))
+    (is (str/includes? html "| a section"))
+    (is (not (str/includes? html "<svg")))
+    (is (not (str/includes? html "class=\"figure\"")))))
+
+(deftest a-bare-code-fence-in-a-module-view-is-code-and-ascii-is-not-drawn
+  (let [code "```\n{ one\n  two }\nplain words\n```\n"
+        box "```text\n+------+\n| a    |\n+------+\n   | to\n   v\n+------+\n| b    |\n+------+\n```\n"
+        md (str "# B\n\n## mind-belief › knowledge/x.md\n\n```\nsome { unbalanced\nlines\n```\n\n"
+                code "\nBetween.\n\n" box)
+        html (built md)]
+    (is (str/includes? html "some { unbalanced") "bare code stays visible")
+    (is (str/includes? html "two }") "the ordinary code fence stays visible")
+    (is (str/includes? html "| a    |"))
+    (is (str/includes? html "| b    |"))
+    (is (not (str/includes? html "<svg")))
+    (is (not (str/includes? html "class=\"figure\"")))))
 
 (deftest section-proposal-says-where-it-lands
   (let [html (book-build/render-edit (str "## Proposal 2: add to the vision of `books`\n\n+ One line.\n\nRuling: land, amend, or reject.\n\n"
@@ -666,9 +589,8 @@
   (let [dir (fs/create-temp-dir)
         src (str (fs/path dir "b.md")) out (str (fs/path dir "b.html"))
         fake (fake-checker dir "Refuser")
-        run #(apply clojure.java.shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) src out "--figures" (str dir) %&)]
-    (try (spit src (str "---\ntype: ModuleEdit\n---\n\n### Proposal 1: x · repo › x.md\n\n+ Added.\n\n```ethos\n" accepted-ethos "\n```\n\n```figure\n+------+\n| a    |\n+------+\n   | to\n   v\n+------+\n| b    |\n+------+\n```\n"))
-         (spit (str (fs/path dir "fig-1.svg")) a-to-b)
+        run #(apply clojure.java.shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) src out %&)]
+    (try (spit src (str "---\ntype: ModuleEdit\n---\n\n### Proposal 1: x · repo › x.md\n\n+ Added.\n\n```ethos\n" accepted-ethos "\n```\n\n"))
          (let [r (run "--ethos-zero" fake "--ethos-zero-real" fake)]
           (is (= 0 (:exit r)) (:err r))
           (is (str/includes? (:err r) "book-build: Ethos check warning: ethos rejected: Rejected.{ { 1 1 } Refuser }"))
@@ -676,44 +598,35 @@
           (is (not (str/includes? (slurp out) "Rejected."))))
          (finally (fs/delete-tree dir)))))
 
-(deftest unlabelled-fences-keep-code-unless-they-are-drawings
-  (let [render (fn [md] (binding [book-build/*ethos-check* (fn [t] (when-not (str/starts-with? t "Library") "no"))]
-                          (book-build/render-edit md "")))
-        in-module (fn [fence] (str "# B\n\n## mind-belief \u203a knowledge/x.md\n\n" fence))
-        datom "```\nLaunch.{ { Psyche Primary } \u00abDraft\u00bb } ; one\nSucceeded\nStarted.7\n```\n"
-        sketch (str "```\n+----------------+\n| a book         |\n+-------+--------+\n        | holds\n        v\n+-------+--------+\n| a section      |\n+----------------+\n```\n")
-        needs-drawing (fn [md] (str/includes? (stderr-of #(render md)) "fig-1.svg unavailable"))]
-    (is (str/includes? (render (in-module "```\nLibrary\n[]\n```\n")) "language-ethos")
-        "in a module view, an unlabelled fence ethos-zero accepts is ethos")
-    (is (str/includes? (render (in-module datom)) "language-datom")
-        "in a module view, an unlabelled fence that reads as a datom is a datom")
-    (is (str/includes? (render (str "# B\n\n" datom)) "Launch."))
-    (is (not (needs-drawing "# B\n\n```\nLibrary\n[]\n```\n")))
-    (is (needs-drawing (in-module sketch))
-        "a sketch with edges is a diagram, in a module view too")
-    (is (needs-drawing (str "# B\n\n" sketch)))
-    (is (not (needs-drawing (in-module "```\nsome { unbalanced\n```\n")))
-        "in a module view, an unlabelled fence that is no drawing is code")))
+(deftest mermaid-in-module-view-is-readable-source
+  (let [html (built "# B\n\n## mind-belief › knowledge/x.md\n\n```mermaid\nflowchart LR\n  a --> b\n```\n")]
+    (is (str/includes? html "<pre class=\"mermaid\">flowchart LR\n  a --&gt; b</pre>"))
+    (is (not (str/includes? html "<svg")))))
+(deftest mermaid-source-keeps-document-and-change-margins
+  (let [source (str "# B\n\n```mermaid\nflowchart TB\n  p[plain] --> q[end]\n```\n\n"
+                    "### Proposal 1: Charts · psyche-belief › vision/book.md\n\n"
+                    "```mermaid\n  flowchart TB\n-     r[removed] --> q[end]\n+     a[added] --> q[end]\n```\n\n"
+                    "```mermaid\n- flowchart LR\n- r --> q\n```\n\n"
+                    "```mermaid\n+ flowchart LR\n+ a --> q\n```\n")
+        html (built source)
+        pres (re-seq #"<pre class=\"mermaid\">" html)]
+    (is (= 5 (count pres)) "whole, split-context old/new, whole removal, whole addition")
+    (is (str/includes? html "figmark fig-del"))
+    (is (str/includes? html "figmark fig-add"))
+    (is (str/includes? html "flowchart TB"))
+    (is (str/includes? html "r[removed] --&gt; q[end]"))
+    (is (str/includes? html "a[added] --&gt; q[end]"))
+    (is (not (str/includes? html "<svg")))))
 
-(deftest a-bare-code-fence-in-a-module-view-is-code-and-takes-no-figure-number
-  (let [render (fn [md] (binding [book-build/*ethos-check* (constantly nil)] (book-build/render-edit md "")))
-        code "```\n{ one\n  two }\nplain words\n```\n"
-        box "```\n+------+\n| a    |\n+------+\n   | to\n   v\n+------+\n| b    |\n+------+\n```\n"
-        md (str "# B\n\n## mind-belief \u203a knowledge/x.md\n\n```\nsome { unbalanced\nlines\n```\n\n"
-                code "\nBetween.\n\n" box)
-        err (java.io.StringWriter.)
-        html (binding [*err* err] (render md))]
-    (is (str/includes? html "some { unbalanced") "the bare fence is shown as its text")
-    (is (= "book-build: figure fig-1.svg unavailable: Figure source retained (SVG not found)\n" (str err))
-        "only the drawing asks for a figure, and it is figure 1")
-    (let [html (with-figures {"fig-1.svg" a-to-b} #(render md))]
-      (is (= 1 (count (re-seq #"<div class=\"figure\"" html))))
-      (is (str/includes? html "two }")))))
-
-(deftest sketch-one-of-book-09-is-a-diagram
-  (let [src (slurp (str (fs/path fixtures-dir "what-a-book-is.md")))]
-    (is (str/includes? (stderr-of #(binding [book-build/*ethos-check* (constantly nil)] (book-build/render-edit src "")))
-                       "fig-1.svg unavailable"))))
+(deftest a-move-keeps-its-mermaid-source-once
+  (let [source (str "::: move proposed\nfrom: vision/old.md\nto: vision/new.md\n\n"
+                    "Moved body.\n\n```mermaid\nflowchart LR\nA --> B\n```\n:::")
+        html (built source)]
+    (is (str/includes? html "<section class=\"move move-proposed\">"))
+    (is (= 1 (count (re-seq #"Moved body\." html))))
+    (is (= 1 (count (re-seq #"<pre class=\"mermaid\">" html))))
+    (is (str/includes? html "A --&gt; B"))
+    (is (not (str/includes? html "<svg")))))
 
 (deftest a-module-view-is-one-framed-sheet
   (let [html (binding [book-build/*ethos-check* (constantly nil)]
@@ -763,37 +676,6 @@
     (is (str/includes? (binding [book-build/*ethos-check* (constantly nil)]
                          (book-build/render-edit "# B\n\n## tools \u203a x.mjs\n\n```\nconst a = 1;\n```\n" ""))
                        "language-javascript") "an unlabelled fence takes the file's language")))
-
-(deftest an-undrawn-diagram-retains-its-source
-  (let [render (fn [md] (binding [book-build/*ethos-check* (constantly nil)] (book-build/render-edit md "")))
-        box "+------+\n| a    |\n+------+\n   | to\n   v\n+------+\n| b    |\n+------+\n"]
-    (doseq [md [(str "# B\n\n### Proposal 1: t\n\nFile: a.md\n\n```\n" box "```\n")
-                (str "# B\n\n### Proposal 1: t\n\nFile: a.md\n\n```text\n" box "```\n")
-                (str "# B\n\n```txt\n" box "```\n")
-                (str "# B\n\n```\n+------+\n| a    |\n+------+\n```\n")
-                (str "# B\n\n## mind-belief \u203a knowledge/x.md\n\n```text\n" box "```\n")]]
-      (let [err (java.io.StringWriter.)
-            html (binding [*err* err] (render md))]
-        (is (str/includes? (str err) "Figure source retained") md)
-        (is (re-find #"\+---" html) "the sketch is shown raw when SVG is unavailable")))
-    (is (not (re-find #"\+---" (render "# B\n\n### Proposal 1: t\n\nFile: a.md\n\n```text\nplain words\n```\n"))))))
-
-(deftest a-diagram-in-a-module-view-is-drawn-in-document-order
-  (let [box "+------+\n| a    |\n+------+\n   | to\n   v\n+------+\n| b    |\n+------+\n"
-        glyph "┌───┐\n│ a │\n└───┘\n"
-        render #(binding [book-build/*ethos-check* (constantly nil)] (book-build/render-edit % ""))]
-    (doseq [[md figs] [[(str "# B\n\n## mind-belief \u203a knowledge/x.md\n\n````markdown\nProse.\n\n```\n" box "```\n\nMore.\n\n```\n" glyph "```\n````\n")
-                        {"fig-1.svg" a-to-b "fig-2.svg" box-a}]
-                       [(str "# B\n\n## tools \u203a x.mjs\n\n```\n" glyph "```\n") {"fig-1.svg" box-a}]]]
-      (is (str/includes? (stderr-of #(render md)) "fig-1.svg unavailable"))
-      (let [html (with-figures figs #(render md))]
-        (is (not (re-find #"<pre><code[^>]*>(?:[^<]*)[+\u250c]" html)) "no raw drawing")
-        (is (str/includes? html "figure"))))
-    (is (str/includes? (stderr-of #(with-figures {"fig-1.svg" a-to-b}
-            (fn [] (render (str "# B\n\n## mind-belief \u203a knowledge/x.md\n\n````markdown\n```\n" box "```\n\n```\n" glyph "```\n````\n")))))
-                       "fig-2.svg unavailable"))))
-
-(defn- built [md] (binding [book-build/*ethos-check* (constantly nil)] (book-build/render-edit md "")))
 
 (def ^:private head "# B\n\n### Proposal 1: Replace · psyche-belief › vision/book.md\n\n")
 
@@ -871,27 +753,6 @@
                (book-build/render-edit source ""))]
     (is (str/includes? html "<code class=\"language-ethos\">Record.{ String</code>"))))
 
-(deftest signed-figures-show-green-or-red
-  (let [fig (fn [sign] (str head "```text\n" sign " +---+   +---+\n" sign " | a |-->| b |\n" sign " +---+   +---+\n```\n"))
-        unsigned (str head "```text\n+---+   +---+\n| a |-->| b |\n+---+   +---+\n```\n")]
-    (with-figures {"fig-1.svg" (faithful 1 "a" "b")}
-      #(let [add (built (fig "+")) del (built (fig "-")) plain (built unsigned)]
-         (is (re-find #"<div class=\"diff\"><div class=\"figmark fig-add\"><div class=\"figure\"" add))
-         (is (not (re-find #"<ins>|<del>" add)))
-         (is (re-find #"<div class=\"diff\"><div class=\"figmark fig-del\"><div class=\"figure\"" del))
-         (is (not (re-find #"class=\"(add|del)\"" plain)) "an unsigned figure renders as before")
-         (is (str/includes? plain "<div class=\"figure\""))))))
-
-;; A figure changed in some lines shows the old figure whole under the removed margin,
-;; then the new figure whole under the added margin.
-(deftest a-changed-mermaid-figure-shows-old-then-new
-  (let [source (str head "```mermaid\n  flowchart LR\n-     a --> b\n+     a --> c\n```\n")]
-    (with-figures {"fig-1.svg" a-to-b "fig-2.svg" a-to-b}
-      #(let [html (built source)]
-         (is (= 2 (count (re-seq #"<svg" html))) "two figures")
-         (is (< (str/index-of html "figmark fig-del") (str/index-of html "figmark fig-add")) "old then new")))))
-
-;; A changed Ethos fence of a proposal directory is a part of a module copy: no whole-file claim.
 (deftest a-directory-changed-ethos-fence-is-a-fragment
   (let [calls (atom [])]
     (binding [book-build/*record-ethos-finding* (constantly nil)
@@ -899,34 +760,6 @@
               book-build/*ethos-check* (fn [text] (swap! calls conj text) "Rejected.invalid")]
       (book-build/render-edit "### Proposal 1: Ethos · repo › x.ethos\n\n```ethos\n  Library\n  []\n- [ Old.Integer ]\n+ [ New.Integer ]\n  []\n  []\n  []\n```\n" ""))
     (is (empty? @calls))))
-
-(deftest uniformly-signed-mermaid-renders-one-svg-in-its-change-margin
-  (let [source (fn [sign] (str head "```mermaid\n"
-                               sign " flowchart LR\n"
-                               sign "     a[\"a\"] -- \"to\" --> b[\"b\"]\n```\n"))]
-    (let [html (with-figures {"fig-1.svg" a-to-b} #(built (source "+")))]
-      (is (str/includes? html "<div class=\"figmark fig-add\"><div class=\"figure\""))
-      (is (= 1 (count (re-seq #"<svg" html))) "the stripped Mermaid source becomes one actual SVG")
-      (is (not (str/includes? html "+ flowchart")) "the source marker is absent only from renderer input"))
-    (doseq [lines ["+ flowchart LR\n-     a --> b" "+ flowchart LR\n\n+     a --> b"]]
-      (let [source (str head "```mermaid\n" lines "\n```\n\nVisible after diagram.\n")]
-        (is (str/includes? (stderr-of #(built source)) "mixed Mermaid change"))
-        (is (str/includes? (built source) "a --&gt; b"))
-        (is (str/includes? (built source) "Visible after diagram."))))))
-
-(deftest removed-mermaid-fences-are-drawn-in-source-order
-  (let [removed "- flowchart TB\n-     r[gone] --> q[end]\n"
-        added "+ flowchart TB\n+     a[new] --> q[end]\n"
-        pages [(str head "```mermaid\n" removed "```\n\n```mermaid\n" added "```\n")
-               (str head "```text\n" removed "```\n\n```mermaid\n" added "```\n")
-               (str head "- ```mermaid\n" removed "- ```\n+ ```mermaid\n" added "+ ```\n")]]
-    (doseq [src pages]
-      (with-figures {"fig-1.svg" (faithful 1 "gone") "fig-2.svg" (faithful 1 "new")}
-        #(let [html (built src)]
-           (is (= 2 (count (re-seq #"class=\"figure\"" html))))
-           (is (< (str/index-of html ">gone<") (str/index-of html ">new<")))
-           (is (str/includes? html "figmark fig-del"))
-           (is (not (str/includes? html "language-mermaid"))))))))
 
 (deftest signed-code-fences-show-as-code
   (let [fence (fn [lang sign body] (str head "```" lang "\n" (str/join "\n" (map #(str sign " " %) body)) "\n```\n"))
@@ -944,30 +777,6 @@
       (is (str/includes? (built (str head "```rust\n- let a = 1;\n+ let a = 2;\n```\n")) "<span class=\"ln ln-replace\">")
           "removed then added is one marked code line"))))
 
-(deftest move-containers-render-once-and-share-figures
-  (let [src (str "::: move proposed\nfrom: vision/<old>.md\nto: vision/new.md\n\n"
-                 "# Inner\n\nMoved <body>.\n\n```mermaid\nA --> B\n```\n\n:::\n\n"
-                 "```mermaid\nC --> D\n```\n")
-        svg (faithful 2 "A" "moves" "B" "then" "C")
-        html (with-figures {"fig-1.svg" svg "fig-2.svg" svg}
-               #(book-build/render-edit src ""))]
-    (is (str/includes? html "<section class=\"move move-proposed\">") )
-    (is (str/includes? html "From vision/&lt;old&gt;.md → To vision/new.md"))
-    (is (str/includes? html ">Proposed</span>"))
-    (is (= 1 (count (re-seq #"Moved &lt;body&gt;\." html))))
-    (is (not (str/includes? html "<meta name=\"viewport\"")))
-    (is (not (str/includes? html "<title>Inner</title>")))
-    (is (= 2 (count (re-seq #"class=\"figure\"" html))) "move and adjacent figure share numbering")))
-
-(deftest a-missing-move-mermaid-figure-keeps-source
-  (let [src "::: move landed\nfrom: a\nto: b\n\n```mermaid\nA --> B\n```\n:::"
-        html (book-build/render-edit src "")]
-    (is (str/includes? html "mermaid-fallback"))
-    (is (str/includes? html "A --&gt; B")))
-  (with-figures {"fig-1.svg" "not svg"}
-    #(is (str/includes? (book-build/render-edit "::: move landed\nfrom: a\nto: b\n\n```mermaid\nA --> B\n```\n:::" "")
-                         "mermaid-fallback"))))
-
 (deftest loose-move-containers-and-fenced-delimiters
   (doseq [source ["::: move\nfrom: a\nto: b\n\nbody\n:::"
                   "::: move bogus\nfrom: a\nto: b\n\nbody\n:::"
@@ -982,17 +791,6 @@
   (doseq [fence ["```rust\n::: move bogus\n```" "~~~rust\n::: move bogus\n~~~" "````rust\n::: move bogus\n````"]]
     (is (str/includes? (book-build/render-edit (str "::: move proposed\nfrom: a\nto: b\n\n" fence "\n:::") "") "::: move bogus"))))
 
-(deftest fences-under-the-addition-margin
-  ;; a fence whose every line, the fence marks included, stands under "+ "
-  (let [src (str head "+ ```mermaid\n+ flowchart LR\n+     a[\"a\"] -- \"to\" --> b[\"b\"]\n+ ```\n+\n"
-                 "+ ```rust\n+ let a = 1;\n+ ```\n")
-        html (with-figures {"fig-1.svg" a-to-b} #(built src))]
-    (is (= 1 (count (re-seq #"<div class=\"figmark fig-add\"><div class=\"figure\"" html)))
-        "the mermaid fence is a figure in the addition colour")
-    (is (not (str/includes? html "flowchart LR")) "no mermaid source is shown")
-    (is (str/includes? html "<div class=\"add\"><pre><code class=\"language-rust\">let a = 1;</code>")
-        "the code fence is code in the addition colour, its margin stripped")))
-
 (def mermaid-margin-src
   (str "# B\n\n"
        "```mermaid\nflowchart TB\n    p[plain] --> q[end]\n```\n\n"
@@ -1000,43 +798,6 @@
        "  ```mermaid\n  flowchart TB\n      c[context] --> q[end]\n  ```\n\n"
        "+ ```mermaid\n+ flowchart TB\n+     a[added] --> q[end]\n+ ```\n\n"
        "- ```mermaid\n- flowchart TB\n-     r[removed] --> q[end]\n- ```\n"))
-
-(deftest every-mermaid-margin-keeps-document-order-and-colour
-  (let [src (str mermaid-margin-src "\n## repo › module.md\n\n# Module\n\n"
-                 "```mermaid\nflowchart TB\n    m[module] --> q[end]\n```\n")
-        names ["plain" "context" "added" "removed" "module"]
-        figures (into {} (map-indexed (fn [i name] [(str "fig-" (inc i) ".svg") (faithful 1 name)]) names))
-        html (str/replace (with-figures figures #(built src)) book-build/colour-key "")]
-    (is (= 5 (count (re-seq #"class=\"figure\"" html))) "every margin and whole module is drawn")
-    (is (apply < (map #(str/index-of html (str ">" % "<")) names)))
-    (is (re-find #"class=\"ctx\"><div class=\"figure\"" html))
-    (is (re-find #"class=\"figmark fig-add\"><div class=\"figure\"" html))
-    (is (re-find #"class=\"figmark fig-del\"><div class=\"figure\"" html))
-    (is (not (str/includes? html "language-mermaid")))
-    (is (not (str/includes? html "flowchart TB")))))
-
-(deftest an-unrendered-mermaid-keeps-the-ordered-source
-  (with-figures {"fig-1.svg" (faithful 1 "plain")
-                 "fig-2.svg" (faithful 1 "context")}
-    #(is (str/includes? (built mermaid-margin-src) "mermaid-fallback")))
-  (with-figures {"fig-1.svg" (faithful 1 "plain")
-                 "fig-2.svg" (faithful 1 "context")
-                 "fig-3.svg" "not an svg"}
-    #(is (str/includes? (built mermaid-margin-src) "mermaid-fallback"))))
-
-(deftest cli-keeps-an-unrendered-mermaid-source
-  (let [dir (fs/create-temp-dir)
-        src (str (fs/path dir "b.md"))
-        out (str (fs/path dir "b.html"))]
-    (try
-      (spit src "---\ntype: ModuleEdit\n---\n\n### Proposal 1: x · repo › x.md\n\n+ Added.\n\n```mermaid\nflowchart TB\n    a --> b\n```\n")
-      (let [r (clojure.java.shell/sh "bb" (str (fs/path tools-dir "book-build.clj")) src out
-                                     "--figures" (str dir))]
-        (is (= 0 (:exit r)))
-        (is (str/includes? (:err r) "Mermaid source retained"))
-        (is (fs/exists? out))
-        (is (str/includes? (slurp out) "mermaid-fallback")))
-      (finally (fs/delete-tree dir)))))
 
 (deftest prose-fence-renders-as-text
   ;; one list, book-fence-languages.json, read by book-build.clj
@@ -1090,61 +851,6 @@
 (deftest an-account-shows-a-code-fence-as-code
   (let [html (built "Presentation.{ «An account» Account }\n\n# An account\n\nCreated by Fable.\n\n## The gist\n\n```rust\nfn f() {}\n```\n")]
     (is (str/includes? html "<code class=\"language-rust\">"))))
-
-(deftest a-context-mermaid-fence-is-a-figure
-  (let [html (with-figures {"fig-1.svg" a-to-b}
-               #(built "# B\n\n```mermaid\nflowchart LR\n    a[\"a\"] -- \"to\" --> b[\"b\"]\n```\n"))]
-    (is (= 1 (count (re-seq #"class=\"figure\"" html))))
-    (is (not (str/includes? html "flowchart LR")))))
-
-(def ^:private written-colour
-  ;; a colour a figure was drawn with, left in an attribute or a declaration
-  #"(?i)(?:fill|stroke|color|stop-color|flood-color)\s*(?:=\s*[\"']|:\s*)\s*(?:#[0-9a-f]{3,8}|rgba?\(|hsla?\(|black|white|gr[ae]y|red|blue|green|silver|navy)")
-
-(deftest every-figure-colour-is-the-page-theme
-  (doseq [f ["white-boxes.svg" "black-current-colour.svg"]
-          :let [el (book-build/illustration-el (slurp (str (fs/path fixtures-dir "figures" f))) "f1-")]]
-    (is (not (re-find written-colour el)) (str f ": no colour of its own is left"))
-    (is (re-find #"<svg [^>]*style=\"[^\"]*color:var\(--fg\)" el) (str f ": currentColor is the page text colour")))
-  (let [el (book-build/illustration-el (slurp (str (fs/path fixtures-dir "figures" "white-boxes.svg"))))]
-    (is (str/includes? el "<g stroke-width=\"1.5\" style=\"fill:var(--chip);stroke:var(--fg)\">") "white boxes take the surface, their borders the ink")
-    (is (str/includes? el "<path d=\"M0,0 L10,5 L0,10 z\" style=\"fill:var(--fg)\"/>") "the arrowhead is ink")
-    (is (str/includes? el "<g font-size=\"16\" text-anchor=\"middle\" style=\"fill:var(--fg)\">") "labels are ink"))
-  (let [svg (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">"
-                 "<style>rect{fill:#fafafa;stroke:rgb(40,40,40)} text.x{fill:hsl(0,0%,10%) !important}</style>"
-                 "<rect fill=\"black\" width=\"9\" height=\"9\"/><text fill=\"#ffffff\">on black</text>"
-                 "<rect fill=\"#e8f0ff\" stroke=\"#c33\" width=\"9\" height=\"9\"/><text style=\"fill:#777\">grey</text>"
-                 "<line stroke=\"none\" fill=\"url(#g)\"/><path fill=\"none\" stroke=\"currentColor\"/><text>unpainted</text></svg>")
-        el (book-build/illustration-el svg)]
-    (is (not (re-find written-colour el)) "no colour of its own is left")
-    (is (str/includes? el "rect{fill:var(--chip);stroke:var(--fg)}") "a style sheet's light fill is surface, its stroke ink")
-    (is (str/includes? el "text.x{fill:var(--fg) !important}") "a style sheet's text is ink")
-    (is (str/includes? el "<rect width=\"9\" height=\"9\" style=\"fill:var(--fg)\"/><text style=\"fill:var(--chip)\">on black</text>")
-        "a dark box is ink and the white text drawn on it is surface")
-    (is (str/includes? el "style=\"fill:var(--chip);stroke:var(--fg)\"") "a tinted box is surface, a red border ink")
-    (is (str/includes? el "<text style=\"fill:var(--fg)\">grey</text>") "grey text is ink")
-    (is (str/includes? el "<line stroke=\"none\" fill=\"url(#g)\"/>") "none and a paint server are kept")
-    (is (str/includes? el "<text>unpainted</text>") "unpainted text inherits the root's ink")
-    (is (re-find #"<svg [^>]*style=\"color:var\(--fg\);fill:var\(--fg\);" el) "the root's ink is the page text colour")))
-
-(deftest a-figures-style-sheet-follows-its-prefixed-ids
-  (let [svg (str "<svg xmlns=\"http://www.w3.org/2000/svg\" id=\"my-svg\" viewBox=\"0 0 9 9\">"
-                 "<style>#my-svg{fill:#000}#my-svg .node rect,#my-svg .x{fill:#ffffff;stroke:#000000}#other .y{fill:#fff}</style>"
-                 "<g class=\"node\"><rect/></g></svg>")
-        el (book-build/illustration-el svg "f1-")]
-    (is (str/includes? el "id=\"f1-my-svg\""))
-    (is (str/includes? el "#f1-my-svg{") "the root selector names the prefixed id")
-    (is (str/includes? el "#f1-my-svg .node rect,#f1-my-svg .x{fill:var(--chip);stroke:var(--fg)}")
-        "every selector of a rule names the prefixed id")
-    (is (str/includes? el "#other .y{") "an id the figure does not have is left")
-    (is (not (str/includes? el "#my-svg")))))
-
-(deftest every-figure-on-a-page-has-its-own-ids
-  (let [svg "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"><marker id=\"a\"/><line marker-end=\"url(#a)\"/></svg>"
-        src (str "# B\n\n```mermaid\nflowchart TB\n  a --> b\n```\n\n```mermaid\nflowchart TB\n  c --> d\n```\n")
-        html (with-figures {"fig-1.svg" svg "fig-2.svg" svg} #(book-build/render-edit src ""))]
-    (is (str/includes? html "<marker id=\"f1-a\"/><line marker-end=\"url(#f1-a)\"/>"))
-    (is (str/includes? html "<marker id=\"f2-a\"/><line marker-end=\"url(#f2-a)\"/>"))))
 
 (deftest a-prose-excerpt-is-text-and-a-code-excerpt-is-code
   (let [shown (fn [path body] (built (str head "::: shown\npsyche-belief › " path "\n" body "\n:::\n\n+ New.\n")))]
@@ -1466,50 +1172,7 @@
     (is (str/includes? html "<h2>From repo › old.md</h2>") "a move lands in it")
     (is (not (str/includes? html "+ Sonnet")) "no sign is shown as text")))
 
-(def ^:private context-figure-src
-  ;; the shape of a page whose last figure sits in a module view's unchanged text,
-  ;; after a proposal that removes one Mermaid fence and adds another
-  (str "# B\n\n"
-       "```mermaid\nflowchart TB\n    p[plain] --> q[end]\n```\n\n"
-       "### Proposal 1: Figures · psyche-belief › vision/book.md\n\n"
-       "```mermaid\n- flowchart TB\n-     r[removed] --> q[end]\n```\n\n"
-       "```mermaid\n+ flowchart TB\n+     a[added] --> q[end]\n```\n\n"
-       "## psyche-belief › vision/energy.md\n\n"
-       "# Energy\n\nIt says how much is left.\n\n"
-       "```mermaid\nflowchart LR\n    t[translator] --> n[nexus]\n```\n\n"
-       "## Library\n\nThe rest of the module.\n"))
-
-(deftest a-figure-in-a-module-view-context-gets-its-drawing
-  (let [figures {"fig-1.svg" (faithful 1 "plain")
-                 "fig-2.svg" (faithful 1 "removed")
-                 "fig-3.svg" (faithful 1 "added")
-                 "fig-4.svg" (faithful 1 "context")}
-        html (str/replace (with-figures figures #(built context-figure-src)) book-build/colour-key "")]
-    (is (= 4 (count (re-seq #"<div class=\"figure\"" html))) "every fence has its drawing")
-    (is (apply < (map #(str/index-of html %) [">plain<" ">removed<" ">added<" "It says how much" ">context<"]))
-        "the module view's figure is fig-4, after both changed figures")
-    (is (str/includes? html "id=\"f4-DRAWN\"") "the context figure is the page's fourth"))
-  (with-figures {"fig-1.svg" (faithful 1 "plain") "fig-2.svg" (faithful 1 "removed") "fig-3.svg" (faithful 1 "added")}
-    #(is (str/includes? (built context-figure-src) "mermaid-fallback")
-         "a context figure with no drawing keeps its source")))
-
-(deftest an-unused-figure-is-reported-without-changing-the-build
-  (with-figures {"fig-1.svg" (faithful 1 "plain") "fig-2.svg" (faithful 1 "removed")
-                 "fig-3.svg" (faithful 1 "added") "fig-4.svg" (faithful 1 "context")
-                 "fig-5.svg" (faithful 1 "extra")}
-    #(do (is (str/includes? (stderr-of (fn [] (built context-figure-src)))
-                           "figure fig-5.svg has no figure in the page, which numbers 4 figures"))
-         (is (not (str/includes? (built context-figure-src) "fig-5.svg"))))))
-
-(deftest a-mermaid-fence-in-a-markdown-module-requires-its-drawing
-  (let [src (str "# B\n\n## mind-belief › knowledge/x.md\n\n````markdown\nProse.\n\n"
-                 "```mermaid\nflowchart LR\n    a --> b\n```\n````\n")]
-    (with-figures {}
-      #(is (str/includes? (built src) "mermaid-fallback")))
-    (with-figures {"fig-1.svg" a-to-b}
-      #(is (str/includes? (built src) "id=\"f1-DRAWN\"")))))
-
-(deftest data-figures-keep-the-original-svg-and-leave-mermaid-numbering-alone
+(deftest authored-data-figures-keep-the-original-svg
   (fs/with-temp-dir [source-dir {}]
     (let [source-path (str (fs/path source-dir "book.md"))
           svg "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect fill=\"#3274a1\"/><rect fill=\"#e1812c\"/></svg>"
@@ -1517,17 +1180,13 @@
                       "![Blue & \"orange\"](chart.svg)\n"
                       "After.\n\n```mermaid\nflowchart LR\n  a --> b\n```\n")]
       (spit (str (fs/path source-dir "chart.svg")) svg)
-      (let [html (with-figures {"fig-1.svg" svg}
-                   #(binding [book-build/*source-path* source-path] (book-build/render-edit source "")))
+      (let [html (binding [book-build/*source-path* source-path] (book-build/render-edit source ""))
             [_ encoded] (re-find #"data:image/svg\+xml;base64,([A-Za-z0-9+/=]+)" html)]
         (is (str/includes? html "<p>Before.</p>\n<img class=\"data-figure\""))
         (is (str/includes? html "\n<p>After.</p>"))
         (is (str/includes? html "alt=\"Blue &amp; &quot;orange&quot;\""))
         (is (= svg (some->> encoded (.decode (java.util.Base64/getDecoder)) (#(String. % "UTF-8")))))
-        (is (str/includes? html "<rect style=\"fill:var(--fg)\"/>"))
-        (is (str/includes? html "<rect style=\"fill:var(--chip)\"/>"))
-        (is (not (str/includes? html "#3274a1")))
-        (is (not (str/includes? html "#e1812c")))))))
+        (is (not (str/includes? html "<svg")) "authored SVG stays embedded as an image, not inlined markup")))))
 
 (deftest changed-data-figures-keep-their-images-and-change-margins
   (fs/with-temp-dir [dir {}]
@@ -1609,11 +1268,12 @@
         "a proposal in place stands under its module's own heading")
     (is (= 1 (count (re-seq #"\{ Vision rule 0 \}" html))) "the module view's own heading, and no other")))
 
-(deftest the-presentation-name-and-signature-are-the-page-heading
+(deftest the-presentation-name-and-creator-signature-are-the-page-heading
   (let [html (book-build/render-edit
                "Presentation.{ WhereAVectorIsRead.1 }\n\n# Working Title\n\nCreated by Astra. Drawn by Terra.\n\n### Proposal 1: A · psyche-belief › vision/a/0.md\n\n+ Added.\n" "")]
     (is (str/includes? html "<title>WhereAVectorIsRead.1</title>"))
-    (is (str/includes? html "<h1 class=\"book-title\">WhereAVectorIsRead.1</h1>\n<p class=\"book-subtitle\">Created by Astra. Drawn by Terra.</p>"))))
+    (is (str/includes? html "<h1 class=\"book-title\">WhereAVectorIsRead.1</h1>\n<p class=\"book-subtitle\">Created by Astra.</p>"))
+    (is (not (str/includes? html "Drawn by")) "legacy drawer signature is omitted")))
 
 (deftest proposals-into-one-module-render-under-one-heading
   (let [two (fn [a b] (book-build/render-edit (str "# T\n\n### Proposal 1: First · psyche-belief › " a "\n\n+ One.\n\n"
