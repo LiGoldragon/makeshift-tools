@@ -18,14 +18,12 @@ class ChartElements(HTMLParser):
     def __init__(self):
         super().__init__()
         self.tags = []
-        self.chart_text = []
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs)))
 
-    def handle_data(self, text):
-        if self.tags and self.tags[-1] == ("pre", {"class": "mermaid"}):
-            self.chart_text.append(text)
+    def attributes(self, tag, class_name):
+        return [attrs for name, attrs in self.tags if name == tag and attrs.get("class") == class_name]
 
 
 class UsageMeterTest(unittest.TestCase):
@@ -34,6 +32,7 @@ class UsageMeterTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.config = copy.deepcopy(SETTINGS)
+        self.config["presentation"]["stylesheet"] = str(HERE / self.config["presentation"]["stylesheet"])
         self.config["subscriptions"][0]["source"] = {
             "kind": "sanitized_snapshot", "subscription": "claude", "path": None,
         }
@@ -117,10 +116,9 @@ class UsageMeterTest(unittest.TestCase):
         self.assertIsNone(claude["reset_credits"]["available_count_as_observed"])
         self.assertNotIn("PRIVATE", json.dumps(report))
         rendered = self.called("usage-render.py", input=json.dumps(report)).stdout
-        self.assertIn("Observation age at report", rendered)
-        self.assertIn(f'{int(claude["observation_age_seconds"])} s', rendered)
-        self.assertIn("not Anthropic", rendered)
-        self.assertEqual(rendered.count('<pre class="mermaid">'), 2)
+        self.assertIn("Observation age at snapshot", rendered)
+        self.assertIn(f'{int(claude["observation_age_seconds"])}s', rendered)
+        self.assertEqual(rendered.count('<svg class="dial"'), 2)
 
     def assert_unknown_statusline_week(self, claude, state):
         week = claude["windows"][0]
@@ -309,20 +307,74 @@ class UsageMeterTest(unittest.TestCase):
         self.assertEqual(json.loads(self.called("usage-read.py").stdout)["subscriptions"][1]["finding"],
                          "source_timeout")
 
-    def test_renderer_escapes_labels_and_delivers_mermaid_text(self):
-        self.config["subscriptions"][1]["label"] = "</pre><script>bad()</script>"
+    def test_dashboard_escapes_labels_and_is_standalone(self):
+        self.config["subscriptions"][1]["label"] = "</svg><script>bad()</script>"
         read = self.reading()
         rendered = self.called("usage-render.py", input=json.dumps(read)).stdout
-        self.assertNotIn("<script>", rendered)
+        self.assertEqual(rendered, self.called("usage-render.py", input=json.dumps(read)).stdout)
         self.assertIn("&lt;script&gt;", rendered)
+        self.assertTrue(rendered.startswith("<!doctype html>"))
         parser = ChartElements()
         parser.feed(rendered)
-        self.assertEqual(sum(tag == "pre" for tag, _ in parser.tags), 1)
-        chart = parser.chart_text[0]
-        self.assertIn("0 --> 100", chart)
-        self.assertIn("bar [0, 60.250", chart)
-        self.assertIn("line [0, 57.14", chart)
-        self.assertIn("Not read. Usage is unknown.", rendered)
+        self.assertFalse({"script", "img", "link", "p", "dl", "iframe"} & {name for name, _ in parser.tags})
+        self.assertEqual(len(parser.attributes("article", "subscription")), 2)
+        self.assertEqual(len(parser.attributes("svg", "dial")), 2)
+        self.assertEqual(len(parser.attributes("svg", "timeline")), 2)
+        fills = parser.attributes("path", "dial-fill")
+        self.assertEqual([path["stroke-dasharray"] for path in fills], ["60.25 100"])
+        self.assertEqual(len(parser.attributes("path", "dial-marker")), 1)
+        self.assertEqual(rendered.count('class="dial-number absent"'), 1)
+        self.assertIn("default-src 'none'", rendered)
+
+    def test_dashboard_timeline_uses_exact_elapsed_fraction(self):
+        report = self.reading()
+        encoded = json.dumps(report)
+        output = self.called("usage-render.py", input=encoded).stdout
+        parser = ChartElements()
+        parser.feed(output)
+        marker, = parser.attributes("circle", "timeline-now")
+        flag, = parser.attributes("span", "now-label")
+        window, = report["subscriptions"][1]["windows"]
+        duration = 60 * window["duration_minutes"]
+        phase = (report["report_at"] - (window["resets_at"] - duration)) / duration
+        geometry = self.config["presentation"]["geometry"]
+        width, inset = geometry["timeline-width"], geometry["timeline-inset"]
+        expected = inset + phase * (width - 2 * inset)
+        self.assertAlmostEqual(float(marker["cx"]), expected, places=5)
+        self.assertAlmostEqual(float(flag["style"].split(":")[1][:-1]), 100 * expected / width, places=5)
+
+    def test_dashboard_credits_expiry_and_zero_are_distinct_from_unknown(self):
+        self.codex["rateLimitsByLimitId"]["codex"]["secondary"]["usedPercent"] = 0
+        self.codex["rateLimitResetCredits"] = {
+            "availableCount": 1,
+            "credits": [{"id": "PRIVATE-ID", "status": "available", "expiresAt": self.now + DAY}],
+        }
+        report = self.reading()
+        output = self.called("usage-render.py", input=json.dumps(report)).stdout
+        parser = ChartElements()
+        parser.feed(output)
+        self.assertEqual(len(parser.attributes("text", "dial-number absent")), 1)
+        self.assertEqual(len(parser.attributes("text", "dial-number")), 1)
+        self.assertEqual(len(parser.attributes("li", "credit-chip")), 1)
+        self.assertIn("Expires", output)
+        self.assertIn(">0%</text>", output)
+        self.assertNotIn("PRIVATE-ID", output)
+
+    def test_dashboard_skin_from_configuration_and_no_external_css(self):
+        report = self.reading()
+        self.config["presentation"]["palettes"]["codex"]["accent"] = "#1234ab"
+        style_path = self.root / "test.css"
+        style_path.write_text(".dial { width: 199px; }")
+        self.config["presentation"]["stylesheet"] = str(style_path)
+        rendered = self.called("usage-render.py", input=json.dumps(report)).stdout
+        self.assertIn("--accent:#1234ab", rendered)
+        self.assertIn(".dial { width: 199px; }", rendered)
+        for style in ('.x { background:url("https://invalid.example/a"); }', '</style><script>'):
+            with self.subTest(style=style):
+                style_path.write_text(style)
+                result = self.called("usage-render.py", input=json.dumps(report), check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
 
     def test_renderer_refuses_bad_report_not_partial_html(self):
         read = self.reading()

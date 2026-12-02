@@ -1,4 +1,4 @@
-# Weekly usage meter 0.1.1
+# Weekly usage meter 0.1.2
 
 Two Python 3.10+ commands, no install, service, or polling. Run them from this directory:
 
@@ -7,10 +7,11 @@ python3 -B usage-read.py --config usage-meter.example.json > observed.json
 python3 -B usage-render.py --config usage-meter.example.json < observed.json > charts.html
 ```
 
-The paths after shell redirection are yours to choose. Use a private directory: even
-sanitized usage can be private. The renderer emits an HTML fragment with escaped
-`<pre class="mermaid">` chart source, not SVG, scripts, styles, or a publishing call.
-Use a page whose runtime already loads Mermaid (verified with 11.16.1).
+The output stays local. Use a private location: even sanitized usage can be
+private. Open the complete HTML document directly in a browser; it draws
+charts with inline SVG and CSS. It has no scripts, external fonts or assets,
+and makes no network requests. It can render a saved snapshot without running
+the reader again.
 
 ## Configuration and sources
 
@@ -32,8 +33,9 @@ untrusted configuration.
 - **Claude:** reads only the already-written local status-line projection
   configured as `~/.cache/claude-rate-limits.json`. It reads `at`,
   `rate_limits.seven_day.used_percentage` (0–100), and
-  `rate_limits.seven_day.resets_at`. Timestamps are Unix seconds; the callback time can be fractional. Use only the
-  projection from the known local producer: it has no account identity. The
+  `rate_limits.seven_day.resets_at`. Timestamps are Unix seconds; the callback
+  time can be fractional. Use only the projection from the known local producer:
+  it has no account identity. The
   timestamp and age describe the local callback, not Anthropic's measurement.
   Missing, invalid, future-dated or stale snapshots, and snapshots from a window
   that already reset, do not yield a current weekly amount or scheduled reset.
@@ -69,14 +71,27 @@ identifiers or account details belong in the observation.
 }
 ```
 
+## Dashboard appearance
+
+The configuration's `presentation` section names a local stylesheet and supplies
+colours, per-subscription accents, the chart's geometry and its short labels.
+The stylesheet controls layout, type, and size. Copy it beside a local config
+or set its path explicitly. The renderer embeds it without fetching anything;
+external CSS resources and markup are not accepted.
+
+The gauge compares the last observed spend with even pace at the report time.
+The timeline scales from the weekly start to reset, with “now” frozen as of the
+snapshot, not the moment the file is opened. Percent per day is a share of the
+whole weekly quota. A dash denotes unknown; an observed zero is shown as zero.
+
 ## What a reading means
 
 The versioned JSON handoff `usage-meter/v1` contains an array of subscriptions
 and a report timestamp. A null field means unknown or inapplicable; state and
 finding explain why. Credit counts and expiries are as observed, can be incomplete,
 and never include reset IDs. A failed or stale source does not stand in for a
-current balance. The chart is one actual bar with an even reference line, not
-usage history; its three labeled milestones are categorical, not time-scaled.
+current balance. The dashboard shows an observation and a pacing reference,
+not usage history.
 
 For each weekly window, the start is the reported reset minus the configured
 duration. Even expected spend is the percentage of the window elapsed at the
