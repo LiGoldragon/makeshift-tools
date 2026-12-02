@@ -1,4 +1,4 @@
-# Weekly usage meter 0.1.0
+# Weekly usage meter 0.1.1
 
 Two Python 3.10+ commands, no install, service, or polling. Run them from this directory:
 
@@ -17,7 +17,8 @@ Use a page whose runtime already loads Mermaid (verified with 11.16.1).
 Copy the example to choose the subscription roster, labels, trusted read-only
 commands, deadlines, thresholds, snapshot freshness, local time zone, and text.
 Reader source paths and the command working directory are relative to the
-configuration file (unless absolute). The example expects the existing
+configuration file (unless absolute); file sources also accept home-relative
+paths beginning with `~`. The example expects the existing
 `../codex-usage` and a plain Codex executable on PATH. If `codex` there is a
 remote-control wrapper, configure the plain executable as the argument to
 `--codex`. Do not use a redemption helper, an arbitrary downloaded shim, or an
@@ -28,18 +29,30 @@ untrusted configuration.
   the weekly window by duration, whether in primary or secondary. The provider's
   included-usage allowance flag, weekly utilization, and reset-credit metadata
   are separate facts. Helper stderr and raw response are never output or saved.
-- **Claude:** `path: null` reports unknown. This prototype does not open
-  credentials or ask Energy to refresh provider state. An authorized source or
-  user can supply a timestamped, scrubbed observation from Claude's
-  [Settings → Usage](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work);
-  that screen [also shows limit reset expiries](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset).
-  Give scope labels only when evidenced; omit unknown credits and allowance
-  rather than claiming zero or guessing from an extra-usage balance.
+- **Claude:** reads only the already-written local status-line projection
+  configured as `~/.cache/claude-rate-limits.json`. It reads `at`,
+  `rate_limits.seven_day.used_percentage` (0–100), and
+  `rate_limits.seven_day.resets_at`. Timestamps are Unix seconds; the callback time can be fractional. Use only the
+  projection from the known local producer: it has no account identity. The
+  timestamp and age describe the local callback, not Anthropic's measurement.
+  Missing, invalid, future-dated or stale snapshots, and snapshots from a window
+  that already reset, do not yield a current weekly amount or scheduled reset.
+  The sample accepts ages through 30 minutes. Scoped caps, included-use
+  permission, and held resets remain unknown from this feed. The tool never
+  invokes Claude, a callback, Energy, or an authenticated Claude provider request.
+- **Optional imported evidence:** instead of the local status-line source, an
+  authorized operator can choose `sanitized_snapshot` and provide a timestamped,
+  scrubbed observation from Claude's
+  [Settings → Usage](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work),
+  which [also shows limit reset expiries](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset).
+  Give scope labels only when evidenced and omit unknown credits or allowance.
 - An installed client does not prove a separate subscription. Do not combine
   accounts or add scoped caps to a shared weekly window.
 
 Example Claude observation (synthetic timestamps; Unix seconds, percentage of the
-named window). Configure `source.path` to read it. A credit entry has
+named window). Set Claude's `source` to
+`{"kind":"sanitized_snapshot","subscription":"claude","path":"claude-observation.json"}`
+to read it. A credit entry has
 `expires_at` (or `"expiry": "no_expiry"` if explicitly non-expiring); no credit
 identifiers or account details belong in the observation.
 

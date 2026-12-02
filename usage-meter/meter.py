@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 REPORT_SCHEMA = "usage-meter/v1"
 SNAPSHOT_SCHEMA = "usage-observation/v1"
 SECONDS_PER_MINUTE = 60
@@ -35,10 +35,13 @@ def percent(value):
     return value if value is not None and 0 <= value <= FULL_QUOTA else None
 
 
+def observation_instant(value):
+    value = number(value)
+    return value if value is not None and 0 < value <= 253402300799 else None
+
+
 def instant(value):
-    if type(value) is int and 0 < value <= 253402300799:
-        return value
-    return None
+    return observation_instant(value) if type(value) is int else None
 
 
 def utc(value):
@@ -75,7 +78,7 @@ def load_configuration(path):
 
 
 def configured_path(directory, name):
-    return directory / name
+    return directory / Path(name).expanduser()
 
 
 def configured_number(value, name, low, high, *, include_low=True):

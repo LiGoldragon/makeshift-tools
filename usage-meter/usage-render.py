@@ -7,8 +7,8 @@ from html import escape
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from meter import (
-    FULL_QUOTA, REPORT_SCHEMA, SECONDS_PER_MINUTE, cli, instant,
-    json_object, load_configuration, nonnegative_integer, number, percent, utc,
+    FULL_QUOTA, REPORT_SCHEMA, SECONDS_PER_MINUTE, cli,
+    json_object, load_configuration, nonnegative_integer, number, observation_instant, percent, utc,
 )
 
 
@@ -30,7 +30,7 @@ class Presentation:
     def date(self, timestamp):
         if timestamp is None:
             return self.text["unknown"]
-        if instant(timestamp) is None:
+        if observation_instant(timestamp) is None:
             raise ValueError("invalid report timestamp")
         return utc(timestamp).astimezone(self.zone).strftime(self.time_format)
 
@@ -45,9 +45,9 @@ class Presentation:
     def countdown(self, seconds):
         if seconds is None:
             return self.text["unknown"]
-        if nonnegative_integer(seconds) is None:
+        if number(seconds) is None or seconds < 0:
             raise ValueError("invalid countdown")
-        minutes = seconds // SECONDS_PER_MINUTE
+        minutes = int(seconds // SECONDS_PER_MINUTE)
         hours, minutes = divmod(minutes, 60)
         days, hours = divmod(hours, 24)
         if days:
@@ -153,8 +153,18 @@ class Presentation:
         ]
         if row["finding"] is not None:
             result.append(f'<p>{escape(text[row["finding"]])}</p>\n')
-        result.append(self.terms([("observed_at", self.date(row["observed_at"])),
-                                  ("access", text[access])]))
+        fields = [("observed_at", self.date(row["observed_at"]))]
+        if "observation_age_seconds" in row:
+            age = row["observation_age_seconds"]
+            if age is not None and (number(age) is None or age < 0):
+                raise ValueError("invalid observation age")
+            fields.append(("observation_age", text["unknown"] if age is None else
+                           text["age_seconds"].format(seconds=int(age)) if age < SECONDS_PER_MINUTE else
+                           self.countdown(age)))
+        if row.get("source_kind") is not None:
+            fields.append(("observation_source", text["observation_" + row["source_kind"]]))
+        fields.append(("access", text[access]))
+        result.append(self.terms(fields))
         result.extend(self.window(window) for window in row["windows"])
         result += [self.credits(row["reset_credits"]), "</section>\n"]
         return "".join(result)

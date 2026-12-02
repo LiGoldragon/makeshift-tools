@@ -34,6 +34,9 @@ class UsageMeterTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         self.config = copy.deepcopy(SETTINGS)
+        self.config["subscriptions"][0]["source"] = {
+            "kind": "sanitized_snapshot", "subscription": "claude", "path": None,
+        }
         self.now = int(time.time())
         self.snapshot = {
             "schema": "usage-observation/v1", "subscription": "claude",
@@ -78,6 +81,89 @@ class UsageMeterTest(unittest.TestCase):
         path = self.root / "owner-snapshot.json"
         path.write_text(json.dumps(self.snapshot), encoding="utf-8")
         self.config["subscriptions"][0]["source"]["path"] = path.name
+
+    def statusline(self, *, at=None, reset=None, used=31.5):
+        source = copy.deepcopy(SETTINGS["subscriptions"][0]["source"])
+        source["path"] = "statusline.json"
+        self.config["subscriptions"][0]["source"] = source
+        fields = {"used_percentage": used, "resets_at": reset if reset is not None else self.now + 2 * DAY}
+        (self.root / source["path"]).write_text(json.dumps({
+            "at": self.now - 48.25 if at is None else at,
+            "rate_limits": {
+                "seven_day": fields,
+                "five_hour": {"used_percentage": 40, "resets_at": self.now + 300},
+                "weekly_scoped": {"used_percentage": 90, "resets_at": self.now + DAY},
+            },
+            "account": "PRIVATE-ACCOUNT",
+            "unused_limit_reset": {"id": "PRIVATE-RESET", "expires_at": self.now + DAY},
+        }), encoding="utf-8")
+
+    def test_statusline_projects_only_weekly_usage_and_age(self):
+        self.statusline()
+        report = self.reading()
+        claude = report["subscriptions"][0]
+        week, scoped = claude["windows"]
+        self.assertEqual(claude["state"], "current")
+        self.assertEqual(claude["source_kind"], "claude_statusline")
+        self.assertEqual(claude["observed_at"], self.now - 48.25)
+        self.assertEqual(claude["observation_age_seconds"], report["report_at"] - claude["observed_at"])
+        self.assertEqual(week["spent_pct_as_observed"], 31.5)
+        self.assertEqual(week["remaining_pct_as_observed"], 68.5)
+        self.assertEqual(week["resets_at"], self.now + 2 * DAY)
+        self.assertEqual(scoped["state"], "not_reported")
+        self.assertIsNone(scoped["spent_pct_as_observed"])
+        self.assertIsNone(claude["ordinary_usage_allowed_as_observed"])
+        self.assertEqual(claude["reset_credits"]["coverage"], "unknown")
+        self.assertIsNone(claude["reset_credits"]["available_count_as_observed"])
+        self.assertNotIn("PRIVATE", json.dumps(report))
+        rendered = self.called("usage-render.py", input=json.dumps(report)).stdout
+        self.assertIn("Observation age at report", rendered)
+        self.assertIn(f'{int(claude["observation_age_seconds"])} s', rendered)
+        self.assertIn("not Anthropic", rendered)
+        self.assertEqual(rendered.count('<pre class="mermaid">'), 2)
+
+    def assert_unknown_statusline_week(self, claude, state):
+        week = claude["windows"][0]
+        self.assertEqual(week["state"], state)
+        for field in ("spent_pct_as_observed", "resets_at", "even_pace_as_observed",
+                      "remaining_pct_as_observed", "seconds_until_reset", "points_per_day_to_reset"):
+            self.assertIsNone(week[field], field)
+
+    def test_statusline_stale_future_and_already_reset_withhold_values(self):
+        self.config["policy"]["maximum_age_seconds"] = 60
+        self.statusline(at=self.now - 61)
+        claude = self.rows()[0]
+        self.assertEqual(claude["state"], "stale")
+        self.assertGreaterEqual(claude["observation_age_seconds"], 61)
+        self.assert_unknown_statusline_week(claude, "statusline_not_current")
+        self.statusline(at=self.now + 60)
+        claude = self.rows()[0]
+        self.assertEqual(claude["state"], "clock_mismatch")
+        self.assertIsNone(claude["observation_age_seconds"])
+        self.assert_unknown_statusline_week(claude, "statusline_not_current")
+        self.statusline(at=self.now - 30, reset=self.now - 10)
+        claude = self.rows()[0]
+        self.assert_unknown_statusline_week(claude, "statusline_reset_passed")
+
+    def test_statusline_missing_or_malformed_is_unknown(self):
+        self.statusline()
+        source = self.root / "statusline.json"
+        source.unlink()
+        claude = self.rows()[0]
+        self.assertEqual(claude["finding"], "source_failed")
+        self.assert_unknown_statusline_week(claude, "not_reported")
+        source.write_text("{invalid", encoding="utf-8")
+        claude = self.rows()[0]
+        self.assertEqual(claude["finding"], "source_invalid")
+        self.assert_unknown_statusline_week(claude, "not_reported")
+        for value in (None, True, -1, 101, "38"):
+            with self.subTest(value=value):
+                self.statusline(used=value)
+                self.assert_unknown_statusline_week(self.rows()[0], "statusline_window_invalid")
+        self.statusline(reset=0)
+        self.assert_unknown_statusline_week(self.rows()[0], "statusline_window_invalid")
+        self.statusline(used=0)
+        self.assertEqual(self.rows()[0]["windows"][0]["spent_pct_as_observed"], 0)
 
     def reading(self):
         self.source(self.codex)

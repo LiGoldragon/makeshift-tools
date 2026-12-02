@@ -13,7 +13,7 @@ from meter import (
     FULL_QUOTA, REPORT_SCHEMA, SECONDS_PER_DAY, SECONDS_PER_HOUR,
     SECONDS_PER_MINUTE, SNAPSHOT_SCHEMA, cli, configured_number,
     configured_path, instant, json_object, load_configuration,
-    nonnegative_integer, number, percent, record,
+    nonnegative_integer, number, observation_instant, percent, record,
 )
 
 
@@ -21,6 +21,11 @@ from meter import (
 class Window:
     spent: int | float | None
     resets_at: int | None
+
+
+@dataclass(frozen=True)
+class WindowFinding:
+    code: str
 
 
 @dataclass(frozen=True)
@@ -37,11 +42,29 @@ class Credits:
 
 @dataclass(frozen=True)
 class Observation:
-    at: int | None = None
+    at: int | float | None = None
     allowed: bool | None = None
-    windows: dict[str, Window] | None = None
+    windows: dict[str, Window | WindowFinding] | None = None
     credits: Credits = Credits()
     finding: str | None = None
+
+    def window_evidence(self, key, at_report, observation_state):
+        return (self.windows or {}).get(key)
+
+
+@dataclass(frozen=True)
+class ClaudeStatuslineObservation(Observation):
+    """A passive callback is only evidence for its still-current weekly window."""
+
+    def window_evidence(self, key, at_report, observation_state):
+        evidence = super().window_evidence(key, at_report, observation_state)
+        if not isinstance(evidence, Window):
+            return evidence
+        if observation_state != "current":
+            return WindowFinding("statusline_not_current")
+        if evidence.resets_at <= at_report:
+            return WindowFinding("statusline_reset_passed")
+        return evidence
 
 
 @dataclass(frozen=True)
@@ -179,7 +202,7 @@ def snapshot_observation(settings, directory, windows, _clock):
         return Observation(finding="source_invalid")
     if data.get("schema") != SNAPSHOT_SCHEMA or data.get("subscription") != settings["subscription"]:
         return Observation(finding="source_invalid")
-    at = instant(data.get("observed_at"))
+    at = observation_instant(data.get("observed_at"))
     if at is None:
         return Observation(finding="source_invalid")
 
@@ -204,7 +227,38 @@ def snapshot_observation(settings, directory, windows, _clock):
                        Credits(nonnegative_integer(summary.get("available_count")), tuple(credits)))
 
 
-READERS = {"codex_rate_limits": codex_observation, "sanitized_snapshot": snapshot_observation}
+def claude_statusline_observation(settings, directory, windows, _clock):
+    name = settings["path"]
+    if name is None:
+        return Observation(finding="source_not_configured")
+    try:
+        data = json_object(configured_path(directory, name).read_text(encoding="utf-8"))
+    except (OSError, RuntimeError):
+        return Observation(finding="source_failed")
+    except (ValueError, UnicodeError):
+        return Observation(finding="source_invalid")
+    at = observation_instant(data.get("at"))
+    if at is None:
+        return Observation(finding="source_invalid")
+    weekly = record(record(data.get("rate_limits")).get("seven_day"))
+    spent, reset = percent(weekly.get("used_percentage")), instant(weekly.get("resets_at"))
+    scope = next(window for window in windows if window.key == settings["window"])
+    if not weekly:
+        window = WindowFinding("not_reported")
+    elif spent is None or reset is None or not reset - scope.duration_minutes * SECONDS_PER_MINUTE <= at < reset:
+        window = WindowFinding("statusline_window_invalid")
+    else:
+        window = Window(spent, reset)
+    # The callback does not say whether included use is allowed, model-scoped
+    # meters are not in this version's projection, and a window reset is not a credit.
+    return ClaudeStatuslineObservation(at=at, windows={scope.key: window})
+
+
+READERS = {
+    "codex_rate_limits": codex_observation,
+    "sanitized_snapshot": snapshot_observation,
+    "claude_statusline": claude_statusline_observation,
+}
 
 
 def credit_report(credits, now, current, policy):
@@ -251,7 +305,7 @@ def per_day(remaining, seconds, allowed):
 
 
 def window_report(scope, evidence, at, now, current, allowed, policy):
-    spent, reset = (evidence.spent, evidence.resets_at) if evidence else (None, None)
+    spent, reset = (evidence.spent, evidence.resets_at) if isinstance(evidence, Window) else (None, None)
     remaining = FULL_QUOTA - spent if spent is not None else None
     duration = SECONDS_PER_MINUTE * scope.duration_minutes
     start = reset - duration if reset is not None else None
@@ -271,7 +325,8 @@ def window_report(scope, evidence, at, now, current, allowed, policy):
     return {
         "key": scope.key, "label": scope.label, "duration_minutes": scope.duration_minutes,
         "state": (
-            "not_reported" if not evidence else
+            evidence.code if isinstance(evidence, WindowFinding) else
+            "not_reported" if evidence is None else
             "reset_passed" if reset is not None and reset <= now else
             "window_unverified" if reset is None or not active else
             "active" if spent is not None else "usage_unknown"
@@ -314,28 +369,32 @@ def subscriptions(config):
                        or not nonnegative_integer(scope.duration_minutes)
                        or scope.duration_minutes > 253402300799 // SECONDS_PER_MINUTE for scope in scopes)):
             raise ValueError("invalid configuration: window identity or duration")
+        if source["kind"] == "claude_statusline" and source["window"] not in {scope.key for scope in scopes}:
+            raise ValueError("invalid configuration: statusline weekly window identity")
         yield key, label, source, reader, scopes
 
 
-def make_report(config, directory, clock=lambda: int(time.time())):
+def make_report(config, directory, clock=time.time):
     policy = Policy.configured(config["policy"])
     configured = list(subscriptions(config))  # validate roster before provider operations
-    observations = [(key, label, scopes, reader(source, directory, scopes, clock))
+    observations = [(key, label, source["kind"], scopes, reader(source, directory, scopes, clock))
                     for key, label, source, reader, scopes in configured]
     now = clock()
     rows = []
-    for key, label, scopes, observation in observations:
-        at, windows = observation.at, observation.windows or {}
+    for key, label, source_kind, scopes, observation in observations:
+        at = observation.at
+        age = None if at is None or at > now else now - at
         state = (
-            "unavailable" if at is None else "clock_mismatch" if at > now else
-            "stale" if now - at > policy.maximum_age_seconds else "current"
+            "unavailable" if at is None else "clock_mismatch" if age is None else
+            "stale" if age > policy.maximum_age_seconds else "current"
         )
         current = state == "current"
         rows.append({
             "key": key, "label": label, "state": state, "finding": observation.finding,
-            "observed_at": at, "ordinary_usage_allowed_as_observed": observation.allowed,
-            "windows": [window_report(scope, windows.get(scope.key), at, now, current,
-                                      observation.allowed, policy) for scope in scopes],
+            "observed_at": at, "observation_age_seconds": age, "source_kind": source_kind,
+            "ordinary_usage_allowed_as_observed": observation.allowed,
+            "windows": [window_report(scope, observation.window_evidence(scope.key, now, state),
+                                      at, now, current, observation.allowed, policy) for scope in scopes],
             "reset_credits": credit_report(observation.credits, now, current, policy),
         })
     return {"schema": REPORT_SCHEMA, "report_at": now, "subscriptions": rows}
