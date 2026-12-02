@@ -46,7 +46,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.0")
+(def version "0.1.1")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -2864,7 +2864,8 @@
   (let [{:keys [type front-matter body]} (read-page-source source)
         render (page-renderers type)]
     (str "<meta name=\"page-type\" content=\"" type "\">\n"
-         (when front-matter (str (page-front-matter-html front-matter) "\n"))
+         (when (and front-matter (not= "Plain" type))
+           (str (page-front-matter-html front-matter) "\n"))
          (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body)) code))))
 
 (defn- build-directory [directory root prior code]

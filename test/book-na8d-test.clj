@@ -84,22 +84,23 @@
       (is (str/includes? html rendered) rendered))
     (is (not (str/includes? err "fig-1.svg")))))
 
-(deftest plain-source-preserves-leading-front-matter-and-fence-bodies
-  (let [source (str "---\ndescription: Draft <not markup>\n\nvisibility: Listed\n"
+(deftest plain-source-renders-only-the-body-with-or-without-an-explicit-type
+  (let [fields (str "description: Draft <not markup>\nvisibility: Listed\n"
                     "notes: |\n  First line\n  Second line\n"
-                    "dependencies: [\n  vision:first:0,\n  vision:second:0\n]\n---\n"
-                    "# Plain\n\n"
-                    "````markdown\n```\n\n## Proposal 7: Example only\n::: shown\n```\n````\n\n"
-                    "Closing prose.\n")
-        {:keys [exit err html]} (build-plain-file source)]
-    (is (= 0 exit) err)
-    (is (str/includes? html "<div class=\"description-label\">Description</div><p>Draft &lt;not markup&gt;</p>"))
-    (is (str/includes? html "<dt>Visibility</dt><dd><p>Listed</p></dd>"))
-    (is (str/includes? html "<dt>Notes</dt><dd><p>First line\nSecond line</p></dd>"))
-    (is (str/includes? html "<ul class=\"fm-dependencies\"><li>vision:first:0</li><li>vision:second:0</li></ul>"))
-    (is (not (str/includes? html "description: Draft")))
-    (is (str/includes? html ">```\n\n## Proposal 7: Example only\n::: shown\n```</code>"))
-    (is (str/includes? html "<p>Closing prose.</p>"))))
+                    "dependencies: [\n  vision:first:0,\n  vision:second:0\n]\n")
+        body (str "\n# Plain\n\n"
+                  "````markdown\n```yaml\n---\ntype: An example\n---\n```\n````\n\n"
+                  "Closing prose.\n")
+        plain (build-plain-file body)]
+    (is (= 0 (:exit plain)) (:err plain))
+    (is (str/includes? (:html plain) "<meta name=\"page-type\" content=\"Plain\">"))
+    (is (str/includes? (:html plain) "<h1 class=\"book-title\">Plain</h1>"))
+    (is (str/includes? (:html plain) ">```yaml\n---\ntype: An example\n---\n```</code>"))
+    (is (str/includes? (:html plain) "<p>Closing prose.</p>"))
+    (doseq [declared ["" "type: Plain\n"]]
+      (let [{:keys [exit err html]} (build-plain-file (str "---\n" declared fields "---\n" body))]
+        (is (= 0 exit) err)
+        (is (= (:html plain) html) (str "Plain renders identically with " (if (seq declared) "explicit" "default") " type"))))))
 
 (deftest an-undeclared-page-is-plain-even-when-it-resembles-a-legacy-book
   (let [source (str "Presentation.{ Notes.1 Account }\n\n"
@@ -116,21 +117,28 @@
 
 (deftest a-declared-new-module-is-rendered-as-markdown
   (let [{:keys [exit err html]}
-        (build-plain-file (str "---\ndescription: A new module.\ntype: NewModule\n---\n\n"
+        (build-plain-file (str "---\ndescription: A new module.\ntype: NewModule\n"
+                               "dependencies: [vision:first:0]\n---\n\n"
                                "# The whole module\n\n- A list item.\n+ A second item.\n"))]
     (is (= 0 exit) err)
     (is (str/includes? html "<meta name=\"page-type\" content=\"NewModule\">"))
+    (is (str/includes? html "<div class=\"description-label\">Description</div><p>A new module.</p>"))
+    (is (str/includes? html "<dt>Type</dt><dd><p>NewModule</p></dd>"))
+    (is (str/includes? html "<ul class=\"fm-dependencies\"><li>vision:first:0</li></ul>"))
     (is (str/includes? html "<h1 class=\"book-title\">The whole module</h1>"))
     (is (str/includes? html "<ul><li>A list item.</li><li>A second item.</li></ul>"))
     (is (= "" err))))
 
 (deftest a-declared-module-edit-needs-no-legacy-heading-or-note
   (let [{:keys [exit err html]}
-        (build-plain-file (str "---\ntype: ModuleEdit\n---\n\n"
+        (build-plain-file (str "---\ntype: ModuleEdit\ndescription: An edited module.\nvisibility: Listed\n---\n\n"
                                "# A module edit\n\n- Delete this paragraph.\n\n"
                                "Text between changes.\n\n+ Add this paragraph.\n"))]
     (is (= 0 exit) err)
     (is (str/includes? html "<meta name=\"page-type\" content=\"ModuleEdit\">"))
+    (is (str/includes? html "<div class=\"description-label\">Description</div><p>An edited module.</p>"))
+    (is (str/includes? html "<dt>Type</dt><dd><p>ModuleEdit</p></dd>"))
+    (is (str/includes? html "<dt>Visibility</dt><dd><p>Listed</p></dd>"))
     (is (str/includes? html "<div class=\"del\"><p>Delete this paragraph.</p>"))
     (is (str/includes? html "<div class=\"add\"><p>Add this paragraph.</p>"))
     (is (str/includes? html "<p>Text between changes.</p>"))))
