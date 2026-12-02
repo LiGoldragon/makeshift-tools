@@ -166,7 +166,8 @@
     (is (= ["manifest-invalid"] (map :reason (book-proposal/check-directory (str (fs/path root "none")) root))))))
 
 (defn- built [directory root]
-  (page (book-proposal/directory-source directory root)))
+  (binding [book-build/*ethos-check* (constantly nil)]
+    (#'book-build/render-directory directory (book-proposal/directory-page directory root) "")))
 
 (deftest a-module-shows-whole-under-its-identity-with-every-change-in-place
   (let [root (make-root repositories)
@@ -185,6 +186,32 @@
     (is (str/includes? html "This stays as it is.") "unchanged lines as they stand")
     (is (not (re-find #"(?m)^[+-] " html)) "no sign is shown")
     (is (= 1 (count (re-seq #"<article class=\"module diff\">" html))) "one sheet")))
+
+(deftest front-matter-fields-change-as-prose-beside-an-unchanged-yaml-fence
+  (let [path "vision/metadata/0.md"
+        before (str "dependencies: [vision:keep:0, vision:old:0]\n"
+                    "notes: |\n  Keep this line.\n  Old note.\n"
+                    "obsolete: Remove this field.\n")
+        after (str "dependencies:\n  - vision:keep:0\n  - vision:new:0\n"
+                   "notes: |\n  Keep this line.\n  New note.\n"
+                   "audience: Add this field.\n")
+        example "---\ndependencies: [vision:example:0]\n---"
+        module (fn [fields] (str "---\n" fields "---\n\n~~~yaml\n" example "\n~~~\n"))
+        root (make-root {"psyche-belief" {path (module before)}})
+        directory (str (fs/path root "proposal"))]
+    (try
+      (book-proposal/copy! directory ["vision:metadata:0"] {:title "Test.1" :creator "Sonnet"} root)
+      (write-text (copy-file directory "psyche-belief" path) (module after))
+      (let [html (built directory root)]
+        (is (str/includes? html (str "<div class=\"replacement\"><ul class=\"fm-dependencies\">"
+                                     "<li>vision:keep:0</li><li><del>vision:old:0</del></li>"
+                                     "<li><ins>vision:new:0</ins></li></ul>")))
+        (is (str/includes? html (str "<dt>Notes</dt><dd class=\"diff\"><div class=\"replacement\">"
+                                     "<p>Keep this line.\n<del>Old</del><ins>New</ins> note.</p>")))
+        (is (str/includes? html "<dt>Obsolete</dt><dd class=\"diff\"><div class=\"del\"><p>Remove this field.</p>"))
+        (is (str/includes? html "<dt>Audience</dt><dd class=\"diff\"><div class=\"add\"><p>Add this field.</p>"))
+        (is (str/includes? html (str "<pre><code class=\"language-yaml\">" example "</code></pre>"))))
+      (finally (fs/delete-tree root)))))
 
 (deftest lines-that-leave-one-copy-and-stand-in-another-show-as-moved-once
   (let [root (make-root repositories)
@@ -215,7 +242,9 @@
     (is (str/includes? html "{ Vision second 0 }</code></h2></header>") "Removed uses the module identity alone")
     (is (str/includes? html "<div class=\"add\"><p>New text.</p></div>"))
     (is (str/includes? html "<div class=\"add\"><p>Fresh one.</p></div>") "its description, added")
-    (is (str/includes? html "<code>vision:first:0</code>") "its dependencies")
+    (is (str/includes? html "<li>vision:first:0</li>") "its dependencies")
+    (is (str/includes? html "<div class=\"del\"><ul class=\"fm-dependencies\"><li>None</li></ul>")
+        "the removed module's empty dependency list")
     (is (str/includes? html "<div class=\"del\"><p>The home of the second module.</p></div>") "the removed module's text")
     (is (str/includes? html "<div class=\"del\"><p>The second module.</p></div>") "its description, removed")))
 

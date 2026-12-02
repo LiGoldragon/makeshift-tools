@@ -46,6 +46,8 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
+(def version "0.1.0")
+
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
 (def langs {"js" "javascript"})
@@ -890,13 +892,10 @@
   [old new]
   (replacement-html (str "<p>" (marked old new inline) "</p>")))
 
-(defn description-html
-  "A module's description, as a labelled block of its own: as it stands, its
-  text; replaced, one passage with changed words marked inline; new, its text
-  under the green addition margin."
-  [lines]
-  (let [{:keys [current added signed]} (book-check/description-sides (vec lines))
-        p #(str "<p>" % "</p>")
+(defn- description-view-html
+  "A description stands in its labelled box, with the body's marks when changed."
+  [{:keys [current added signed]}]
+  (let [p #(str "<p>" % "</p>")
         side #(str "<div class=\"" %1 "\">" (p %2) "</div>")]
     (str "<section class=\"description\"><div class=\"description-label\">Description</div>"
          (if-not signed
@@ -907,6 +906,9 @@
                       :else (side "del" (inline current)))
                 "</div>"))
          "</section>")))
+
+(defn description-html [lines]
+  (description-view-html (book-check/description-sides (vec lines))))
 
 (defn- fm-card
   "Front matter lines as a small labelled card: no YAML syntax, one term per key."
@@ -922,6 +924,81 @@
                  (str "<dt>" (esc (str/capitalize (str/replace (m 1) "-" " "))) "</dt><dd>" (inline (value (m 2))) "</dd>")
                  (str "<dd>" (inline l) "</dd>")))]
     (str "<div class=\"fm\"><div class=\"fm-label\">Front matter</div><dl>" (apply str rows) "</dl></div>")))
+
+(defn- field-label [key]
+  (if (seq key)
+    (str (str/upper-case (subs key 0 1)) (str/replace (subs key 1) #"[-_]" " "))
+    "Other"))
+
+(defn- dependency-list-html [ops]
+  (str "<ul class=\"fm-dependencies\">"
+       (apply str (for [[sign item] ops
+                        :let [item (esc (or item "None"))]]
+                    (str "<li>" (case sign
+                                  :del (str "<del>" item "</del>")
+                                  :add (str "<ins>" item "</ins>")
+                                  item)
+                         "</li>")))
+       "</ul>"))
+
+(defn- field-html [old new]
+  (let [key (:key (or new old))
+        old-text (some-> old book-proposal/field-text)
+        new-text (some-> new book-proposal/field-text)
+        list-items (fn [field text]
+                     (when field
+                       (if-let [items (book-proposal/dependency-items field)]
+                         (if (seq items) items [nil])
+                         [text])))
+        deps? (= "dependencies" key)
+        old-items (when deps? (list-items old old-text))
+        new-items (when deps? (list-items new new-text))
+        plain (fn [text items]
+                (if deps?
+                  (dependency-list-html (map #(vector :same %) items))
+                  (str "<p>" (esc (if (str/blank? text) "None" text)) "</p>")))
+        mode (cond
+               (nil? old) :add
+               (nil? new) :del
+               (if deps? (= old-items new-items) (= old-text new-text)) :keep
+               :else :replace)
+        value (case mode
+                :add (plain new-text new-items)
+                :del (plain old-text old-items)
+                :keep (plain new-text new-items)
+                :replace (if deps?
+                           (dependency-list-html (word-diff old-items new-items))
+                           (str "<p>" (marked (if (str/blank? old-text) "None" old-text)
+                                              (if (str/blank? new-text) "None" new-text) esc) "</p>")))
+        show (case mode
+               :keep value
+               :replace (replacement-html value)
+               (str "<div class=\"" (name mode) "\">" value "</div>"))]
+    (str "<div class=\"fm-field\"><dt>" (esc (field-label key)) "</dt>"
+         (if (= mode :keep) "<dd>" "<dd class=\"diff\">") show "</dd></div>")))
+
+(defn- front-matter-html [old new]
+  (when (or (seq old) (seq new))
+    (let [fields (loop [ops (word-diff (mapv :key old) (mapv :key new))
+                        old old new new out []]
+                   (if-let [[sign] (first ops)]
+                     (case sign
+                       :same (recur (next ops) (next old) (next new)
+                                    (conj out (field-html (first old) (first new))))
+                       :del (recur (next ops) (next old) new (conj out (field-html (first old) nil)))
+                       :add (recur (next ops) old (next new) (conj out (field-html nil (first new)))))
+                     out))]
+      (str "<section class=\"fm front-matter\"><div class=\"fm-label\">Front matter</div><dl>"
+           (apply str fields) "</dl></section>"))))
+
+(defn- page-front-matter-html [lines]
+  (let [fields (book-proposal/front-fields (subvec lines 1 (dec (count lines))))
+        descriptions (filter #(= "description" (:key %)) fields)
+        fields (remove #(= "description" (:key %)) fields)]
+    (str (apply str (for [description descriptions
+                          :let [value (book-proposal/field-text description)]]
+                      (description-view-html {:current (if (str/blank? value) "None" value)})))
+         (front-matter-html fields fields))))
 
 (defn- heading-html [l fmt]
   (let [[_ hashes t] (re-find #"^(#{1,6}) (.*)$" l)
@@ -1612,7 +1689,8 @@
 (defn blocks
   "Read known legacy markup and leave the rest as prose or literal source."
   ([src] (blocks src flush-para))
-  ([src read-root-paragraph]
+  ([src read-root-paragraph] (blocks src read-root-paragraph {}))
+  ([src read-root-paragraph front-matter]
   (let [lines (source-comment-lines (book-check/source-lines src))
         source (str/join "\n" lines)
         n (count lines)
@@ -1658,6 +1736,11 @@
                              (and (empty? para) (str/starts-with? l "## ")) nil
                              :else proposal)]
           (cond
+            (contains? front-matter i)
+            (let [{:keys [length old new]} (front-matter i)]
+              (recur (+ i length) (conj (cond-> out (seq para) (into (flush para proposal i)))
+                                        [:front-matter old new]) [] proposal))
+
             (= (rstrip l) "::: proposed")
             (recur (inc i) (conj (cond-> out (seq para) (into (flush para proposal i))) [:proposed]) [] proposal)
 
@@ -2253,7 +2336,8 @@
 
 (defn render-edit
   ([src code] (render-edit src code flush-para))
-  ([src code read-root-paragraph]
+  ([src code read-root-paragraph] (render-edit src code read-root-paragraph {}))
+  ([src code read-root-paragraph front-matter]
   (let [images (volatile! *proposal-images*)
         nfig (or *shared-figure-counter* (volatile! 0))
         heading-where (volatile! nil)
@@ -2263,7 +2347,7 @@
         proposal-locations (volatile! nil)
         {datom-title :title kind :kind :or {kind "Proposal"}}
         (book-check/source-presentation (book-check/source-lines src))
-        bs (vec (blocks src read-root-paragraph))
+        bs (vec (blocks src read-root-paragraph front-matter))
         ;; the block after block i, past its `::: proposed` marker when it has one
         proposed-next? (fn [i] (= [:proposed] (get bs (inc i))))
         file-next? (fn [i] (let [[kind ls] (get bs (if (proposed-next? i) (+ i 2) (inc i)))]
@@ -2525,6 +2609,9 @@
         (= :description (first b))
         (emit (description-html (second b)))
 
+        (= :front-matter (first b))
+        (emit (front-matter-html (second b) (nth b 2)))
+
         (= :shown (first b))
         (let [[_ repository path lines] b]
           (emit (shown-html repository path lines)))
@@ -2697,12 +2784,12 @@
     (report-unused-figures! @nfig)
     (str (str/join "\n" (cond-> @out (not *move-context*) with-colour-key)) "\n" code))))
 
-(defn- render-directory [directory {:keys [source images whole-module-replacement?]} code]
+(defn- render-directory [directory {:keys [source images whole-module-replacement? front-matter]} code]
   (binding [*source-path* directory
             *proposal-images* (not-empty (group-by (juxt :module :sign :text) images))
             *changed-ethos-is-fragment* true
             *whole-module-replacement* whole-module-replacement?]
-    (render-edit source code)))
+    (render-edit source code flush-para front-matter)))
 
 (defn- probe-directory [directory root prior]
   (let [sink (atom (sorted-map))
@@ -2777,7 +2864,7 @@
   (let [{:keys [type front-matter body]} (read-page-source source)
         render (page-renderers type)]
     (str "<meta name=\"page-type\" content=\"" type "\">\n"
-         (when front-matter (str (code-html "text" front-matter) "\n"))
+         (when front-matter (str (page-front-matter-html front-matter) "\n"))
          (render (source-comment-lines (into (vec (repeat (count front-matter) "")) body)) code))))
 
 (defn- build-directory [directory root prior code]
@@ -2824,6 +2911,9 @@
 
 (defn -main [& args]
   (let [args (vec args)]
+    (when (= ["--version"] args)
+      (println (str "book-build " version))
+      (System/exit 0))
     (when (< (count args) 2)
       (binding [*out* *err*]
         (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--figures DIR] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))

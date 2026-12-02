@@ -190,6 +190,13 @@ th{color:var(--muted);font-weight:600;letter-spacing:.03em}
 .fm dt{font-family:var(--f-label);font-weight:600;font-size:.9rem}
 .fm dd{margin:0;min-width:0;overflow-wrap:anywhere}
 @media (max-width:540px){.fm dl{grid-template-columns:1fr}.fm dd{margin-bottom:.4em}}
+/* Actual front matter is reading text, not a code panel. */
+.front-matter dl{display:block}
+.front-matter .fm-field{margin-top:.4em;min-width:0}
+.front-matter :is(dt,dd,li){min-width:0;overflow-wrap:anywhere}
+.front-matter dd p{white-space:pre-line}
+.front-matter .fm-dependencies{padding-inline-start:1.3em}
+.front-matter .fm-dependencies li+li{margin-top:0}
 /* A module's description: a labelled block at the head of its module view or proposal, in the page's colours.
    Changed, its removed and added text stand under the red and green margins, as any change does. */
 .description,.dependencies{border:1px solid var(--line);border-radius:8px;background:var(--sheet);color:var(--fg);padding:8px 12px 10px;min-width:0}

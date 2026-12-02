@@ -85,13 +85,19 @@
     (is (not (str/includes? err "fig-1.svg")))))
 
 (deftest plain-source-preserves-leading-front-matter-and-fence-bodies
-  (let [source (str "---\ndescription: Draft <not markup>\n\nvisibility: Listed\n---\n"
+  (let [source (str "---\ndescription: Draft <not markup>\n\nvisibility: Listed\n"
+                    "notes: |\n  First line\n  Second line\n"
+                    "dependencies: [\n  vision:first:0,\n  vision:second:0\n]\n---\n"
                     "# Plain\n\n"
                     "````markdown\n```\n\n## Proposal 7: Example only\n::: shown\n```\n````\n\n"
                     "Closing prose.\n")
         {:keys [exit err html]} (build-plain-file source)]
     (is (= 0 exit) err)
-    (is (str/includes? html "---\ndescription: Draft &lt;not markup&gt;\n\nvisibility: Listed\n---"))
+    (is (str/includes? html "<div class=\"description-label\">Description</div><p>Draft &lt;not markup&gt;</p>"))
+    (is (str/includes? html "<dt>Visibility</dt><dd><p>Listed</p></dd>"))
+    (is (str/includes? html "<dt>Notes</dt><dd><p>First line\nSecond line</p></dd>"))
+    (is (str/includes? html "<ul class=\"fm-dependencies\"><li>vision:first:0</li><li>vision:second:0</li></ul>"))
+    (is (not (str/includes? html "description: Draft")))
     (is (str/includes? html ">```\n\n## Proposal 7: Example only\n::: shown\n```</code>"))
     (is (str/includes? html "<p>Closing prose.</p>"))))
 

@@ -53,6 +53,7 @@
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
+          version = "0.1.0";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH
@@ -64,7 +65,8 @@
             exec bb ${self}/${name}.clj "$@"
           '';
         in pkgs.symlinkJoin {
-          name = "book-tools";
+          name = "book-tools-${version}";
+          inherit version;
           paths = map command [ "book-tools" "book-build" "book-check" ];
         };
     in {

@@ -416,7 +416,48 @@
       {:front (text-lines front) :body (trimmed-lines (text-lines (subs text (count whole))))}
       {:front [] :body (trimmed-lines (text-lines text))})))
 
-(defn- front-key? [key line] (str/starts-with? line (str key ":")))
+(defn front-fields
+  "Group a front matter's top-level fields with their continuation lines, in source order.
+  An unrecognised line is kept rather than lost."
+  [lines]
+  (reduce (fn [fields line]
+            (if-let [[_ key value] (re-matches #"^([A-Za-z_][A-Za-z0-9_ -]*?)[ \t]*:[ \t]*(.*)$" line)]
+              (conj fields {:key key :values [value] :raw [line]})
+              (cond
+                (re-find #"^#" line) fields
+                (seq fields) (-> fields
+                                 (update-in [(dec (count fields)) :values] conj line)
+                                 (update-in [(dec (count fields)) :raw] conj line))
+                (str/blank? line) fields
+                :else [{:values [line] :raw [line]}])))
+          [] lines))
+
+(defn- unquote-field [value]
+  (cond
+    (re-matches #"\".*\"" value) (str/replace (subs value 1 (dec (count value))) #"\\(.)" "$1")
+    (re-matches #"'.*'" value) (str/replace (subs value 1 (dec (count value))) "''" "'")
+    :else value))
+
+(defn field-text
+  "A value as reading text. Keep lines in multiline values; a folded block reads as prose."
+  [{:keys [values]}]
+  (let [[head & more] (mapv str/trim values)]
+    (cond
+      (re-matches #"[|>][+-]?" head)
+      (str/join (if (str/starts-with? head ">") " " "\n") (trimmed-lines more))
+      (every? str/blank? more) (unquote-field head)
+      :else (str/join "\n" (trimmed-lines (cons head more))))))
+
+(defn dependency-items
+  "Inline or block dependency names, in order; nil when the value is not a list."
+  [{:keys [values]}]
+  (let [lines (->> values (map #(str/trim (str/replace % #"(?:^|[ \t]+)#.*$" "")))
+                   (remove str/blank?))
+        inline (second (re-matches #"\[(.*)\]" (str/join " " lines)))]
+    (cond
+      (some? inline) (mapv unquote-field (remove str/blank? (str/split inline #"[,\s]+")))
+      (every? #(re-matches #"-[ \t]+.+" %) lines)
+      (mapv #(unquote-field (str/trim (subs % 1))) lines))))
 
 (defn- diff-ops
   "The lines of two line vectors as ops {:sign :keep|:del|:add :text :b base-index :c copy-index}."
@@ -592,11 +633,13 @@
 (defn- with-blank-before [out]
   (if (or (empty? out) (str/blank? (peek out))) out (conj out "")))
 
-(defn- description-of [text]
-  (when text (book-check/module-description text)))
-
-(defn- front-without-description [front]
-  (vec (remove #(front-key? "description" %) front)))
+(defn- split-description [front]
+  (let [fields (front-fields front)
+        description (first (filter #(= "description" (:key %)) fields))]
+    {:description (when description
+                    (let [text (str/join " " (remove str/blank? (str/split-lines (field-text description))))]
+                      (if (str/blank? text) "None" text)))
+     :fields (filterv #(not (identical? description %)) fields)}))
 
 (defn- prepare-module
   "A module of the manifest read for comparison: the entry, its lines before and after,
@@ -608,15 +651,19 @@
         copy (or (:body new) [])
         ops (vec (compare-ops (diff-ops base copy)))
         base-fences (fence-ids base)
-        copy-fences (fence-ids copy)]
+        copy-fences (fence-ids copy)
+        old-meta (split-description (:front old))
+        new-meta (split-description (:front new))]
     {:entry entry
      :new? (= state :new)
      :ops ops
      :fences (op-fences ops base-fences copy-fences)
-     :old-description (description-of base-text)
-     :new-description (description-of copy-text)
-     :old-front (front-without-description (or (:front old) []))
-     :new-front (front-without-description (or (:front new) []))}))
+     :old-description (:description old-meta)
+     :new-description (:description new-meta)
+     :old-fields (:fields old-meta)
+     :new-fields (:fields new-meta)
+     :old-front (vec (mapcat :raw (:fields old-meta)))
+     :new-front (vec (mapcat :raw (:fields new-meta)))}))
 
 (defn- numbered-moves
   "The moves between the prepared modules, each with its number and its place in both."
@@ -646,11 +693,19 @@
               [(conj out text) false]))
           [[] tail?] texts))
 
+(defn- front-source
+  "Diagnostic Markdown for book-tools source. The renderer receives the fields separately,
+  so the generated fence and an authored YAML fence are never confused."
+  [lines]
+  (let [width (reduce max 3 (map #(inc (count %)) (mapcat #(re-seq #"`+" %) lines)))
+        fence (apply str (repeat width "`"))]
+    (into [(str fence "yaml")] (concat lines [fence]))))
+
 (defn- module-view
   "The lines of one module's view: its heading, its description, and its body whole with
   every change standing in its place."
   [modules index m state next-number!]
-  (let [{:keys [entry ops fences new? revised-new? uncompared? old-description new-description new-front front-ops]} (modules m)
+  (let [{:keys [entry ops fences new? revised-new? uncompared? old-description new-description old-fields new-fields new-front front-ops]} (modules m)
         whole-addition? (and new? (not revised-new?))
         move-at (index m)
         heading (str "## " (book-check/module-location-text entry) (cond revised-new? ", a revised new file" new? ", a new file"))
@@ -663,25 +718,25 @@
                         (container "description"
                                    (concat (map #(signed "-" %) (some-> old-description str/split-lines))
                                            (map #(signed "+" %) (some-> new-description str/split-lines))))))
-        dependencies (when whole-addition?
-                       (some-> (first (filter #(front-key? "dependencies" %) new-front))
-                               (str/replace-first #"^dependencies:\s*" "")
-                               (as-> value (container "dependencies" [(str "+ " value)]))))
+        front-heading (when (seq front-ops) [(proposal-head (next-number!) entry) ""])
         front (cond
-                uncompared? (when (seq new-front) (concat ["```yaml"] new-front ["```"]))
-                (seq front-ops)
-                (concat [(proposal-head (next-number!) entry) "" "```yaml"]
-                        (region-render front-ops)
-                        ["```"]))
+                (seq front-ops) (front-source (map (fn [{:keys [sign text]}]
+                                                    (signed ({:add "+" :del "-" :keep " "} sign) text))
+                                                  front-ops))
+                (seq new-front) (front-source (if whole-addition? (map #(signed "+" %) new-front) new-front)))
         regions (if whole-addition?
                   (if (seq ops) [[0 (dec (count ops))]] [])
                   (change-regions ops fences))
-        head (-> [heading ""]
-                 (into (when description (concat description [""])))
-                 (into (when dependencies (concat dependencies [""])))
-                 (into (when front (concat front [""]))))
+        prefix (-> [heading ""]
+                   (into (when description (concat description [""])))
+                   (into front-heading))
+        head (into prefix (when front (conj front "")))
+        front-placement (when front
+                          {:line (count prefix) :length (count front)
+                           :old old-fields :new new-fields})
         tail-after-head? (boolean (and (not uncompared?)
-                                       (or (and (not whole-addition?) (not= old-description new-description)) front)))
+                                       (or (and (not whole-addition?) (not= old-description new-description))
+                                           front-heading)))
         emit-segment (fn [out segment]
                        (if (some #(not (str/blank? (:text %))) segment)
                          (let [lines (region-render segment)]
@@ -721,7 +776,7 @@
               out (-> out (into plain) (render-region [s e]) with-blank-before)]
           (recur (rest regions) (inc e) out true))
         (let [[plain _] (plain-lines (map :text (subvec ops p)) tail?)]
-          (into out plain))))))
+          {:lines (into out plain) :front-matter front-placement})))))
 
 (defn prior-options
   "Read the optional pin pair from command options, with each input present exactly once."
@@ -903,12 +958,20 @@
         next-number! #(swap! counter inc)
         modules (into [] (keep #(projected-module directory root prior previous % record-finding!)) entries)
         moves (numbered-moves modules next-number!)
-        index (move-index modules moves)]
+        index (move-index modules moves)
+        projection (reduce (fn [{:keys [lines front-matter]} m]
+                             (let [{view :lines front :front-matter} (module-view modules index m state next-number!)]
+                               {:lines (into lines (conj view ""))
+                                :front-matter (cond-> front-matter
+                                                front (assoc (+ (count lines) (:line front)) front))}))
+                           {:lines [(str "Presentation.{ " title " " kind " }") ""
+                                    (str "# " title) "" (book-check/presentation-signature creator drawer) ""]
+                            :front-matter {}}
+                           (range (count modules)))]
     {:manifest manifest
      :whole-module-replacement? (boolean (some :whole-module-replacement? modules))
-     :source (str "Presentation.{ " title " " kind " }\n\n# " title "\n\n" (book-check/presentation-signature creator drawer) "\n\n"
-                  (str/join "\n" (mapcat #(concat (module-view modules index % state next-number!) [""])
-                                         (range (count modules)))))
+     :source (str/join "\n" (:lines projection))
+     :front-matter (:front-matter projection)
      :images (into [] (map-indexed #(assoc %2 :slot (str %1)))
                    (mapcat #(module-images directory (:directory previous) kind %1 %2 record-finding!)
                            modules index))}))
