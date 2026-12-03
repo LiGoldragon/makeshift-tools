@@ -53,12 +53,30 @@
           };
           BOOK_MERMAID_CHROMIUM = "${pkgs.chromium}/bin/chromium";
       };
+      # A wrapper may load only these scripts and sibling assets. Keep the
+      # package independent of documentation, tests, and other tools here.
+      bookSource = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [
+          ./book-build.clj
+          ./book-chart-style.clj
+          ./book-chart-style.json
+          ./book-check.clj
+          ./book-code.html
+          ./book-ethos.json
+          ./book-fence-languages.json
+          ./book-grammars.json
+          ./book-mermaid.clj
+          ./book-proposal.clj
+          ./book-tools.clj
+        ];
+      };
       runtimeInputs = pkgs: with pkgs; [ babashka git nix coreutils tree-sitter pngcheck stdenv.cc ];
-      # The installed commands: each runs the checkout's script with the pinned
+      # The installed commands: each runs its packaged script with the pinned
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
-          version = "0.1.4";
+          version = "0.1.5";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH
@@ -72,7 +90,7 @@
             # tree-sitter keeps one compiled parser per language name in its cache;
             # a cache of this package's own grammars cannot hold another version's parser.
             export XDG_CACHE_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/book-tools/$(basename "$BOOK_GRAMMARS" | cut -c1-32)"
-            exec bb ${self}/${name}.clj "$@"
+            exec bb ${bookSource}/${name}.clj "$@"
           '';
         in pkgs.symlinkJoin {
           name = "book-tools-${version}";
