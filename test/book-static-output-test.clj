@@ -2,6 +2,7 @@
 ;; Run: bb test/book-static-output-test.clj
 (ns book-static-output-test
   (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is run-tests]]))
 
@@ -101,6 +102,99 @@
     (is (not (str/includes? css ".move>p")) "move descendants keep ordinary colours")
     (is (str/includes? css ".ts-keyword,.ts-type,.ts-constructor{color:var(--hl-type)}") "code token colours remain internal")
     (is (str/includes? css ".figure{overflow-x:auto") "figure rendering remains unchanged")))
+
+(deftest ordinary-output-embeds-ordered-responsive-pictures
+  (fs/with-temp-dir [dir {}]
+    (let [source (str (fs/path dir "input.md"))
+          output (str (fs/path dir "page.html"))
+          code (str (fs/path tools-dir "book-code.html"))
+          plain "---\ntype: Plain\n---\n\n# Example\n\nBefore and after.\n"
+          charts ["flowchart LR\nA --> B" "flowchart TB\nC --> D"]
+          with-charts (str plain (str/join "" (map #(str "\n```mermaid\n" % "\n```\n") charts)))
+          calls (atom [])
+          publish #(#'book-build/publish! source output code [])
+          picture {:width 720 :height 120 :alt "A \"quoted\" <label>" :png "iVBORw0KGgoAA"}]
+      (spit source plain)
+      (with-redefs [book-chart-picture/render-pictures (fn [_ xs] (swap! calls conj xs) (repeat (count xs) picture))]
+        (publish)
+        (is (empty? @calls))
+        (is (= (book-build/build plain (slurp code)) (slurp output)))
+        (spit source with-charts)
+        (publish)
+        (let [html (slurp output)
+              pictures (.select (org.jsoup.Jsoup/parse html) "img.book-chart-picture")]
+          (is (= [charts] @calls))
+          (is (= 2 (count pictures)))
+          (is (= [(:alt picture) (:alt picture)] (mapv #(.attr % "alt") pictures)))
+          (is (empty? (book-check/mermaid-sources html)))
+          (is (empty? (book-check/check-chart-pictures charts html)))
+          (is (empty? (book-check/check-proposal-artifact [] "" html)))
+          (is (= [{:reason "proposal-artifact-image-count-mismatch" :expected 0 :actual 2}]
+                 (book-check/check-proposal-artifact [] "" (str/replace html "data-book-chart=" "data-unknown="))))
+          (is (= [{:reason "proposal-artifact-mermaid-mismatch"}]
+                 (book-check/check-chart-pictures (vec (reverse charts)) html)))
+          (is (= [{:reason "proposal-artifact-chart-picture-invalid"}]
+                 (book-check/check-chart-pictures charts (str/replace html "max-inline-size:100%" "max-inline-size:none"))))
+          (with-redefs-fn {#'book-build/probe-directory (fn [& _] {:slots "" :charts (mapv #(hash-map :source %) charts)})
+                           #'book-check/check-publication-form (constantly [])
+                           #'book-mermaid/check-charts (constantly [])}
+            (fn []
+              (is (empty? (book-build/directory-page-faults dir output)))
+              (spit output (str/replace-first html #"data-book-chart=\"[0-9a-f]+\"" "data-book-chart=\"stale\""))
+              (is (= [{:reason "proposal-artifact-mermaid-mismatch"}]
+                     (book-build/directory-page-faults dir output)))))))
+      (fs/delete output)
+      (with-redefs [book-chart-picture/render-pictures (fn [& _] (throw (ex-info "renderer refused chart 2" {})))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"renderer refused chart 2" (publish)))
+        (is (not (fs/exists? output)))))))
+
+(deftest ordinary-output-obeys-the-carrier-record-without-a-new-flag
+  (fs/with-temp-dir [dir {}]
+    (let [path (fs/path dir "settings.json")
+          source (str (fs/path dir "page.md"))
+          output (str (fs/path dir "page.html"))
+          code (str (fs/path tools-dir "book-code.html"))
+          read-original book-chart-picture/read-settings
+          settings (read-original)
+          plain "---\ntype: Plain\n---\n\n# Example\n"
+          picture {:width 10 :height 5 :alt "Chart" :png "iVBORw0KGgoAA"}
+          publish #(#'book-build/publish! source output code [])]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"chart-render-settings-unreadable" (read-original path)))
+      (spit (str path) (json/generate-string (dissoc settings :viewport)))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"chart-render-settings-invalid.*viewport" (read-original path)))
+      (spit (str path) (json/generate-string (assoc-in settings [:limits :pageBytes] 16)))
+      (with-redefs [book-chart-picture/read-settings #(read-original path)
+                    book-chart-picture/render-pictures (fn [record _]
+                                                        (is (= 16 (get-in record [:limits :pageBytes])))
+                                                        [picture])]
+        (spit source plain)
+        (publish)
+        (is (= (book-build/build plain (slurp code)) (slurp output)))
+        (fs/delete output)
+        (spit source (str plain "\n```mermaid\nflowchart LR\nA --> B\n```\n"))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"exceeds the 16 byte page limit" (publish)))
+        (is (not (fs/exists? output)))))))
+
+(deftest directory-publication-keeps-signed-chart-order
+  (fs/with-temp-dir [dir {}]
+    (let [output (str (fs/path dir "directory.html"))
+          code (str (fs/path tools-dir "book-code.html"))
+          source (str "# Changes\n\n### Proposal 1: Chart · repo › page.md\n\n"
+                      "~~~~diff\n  ```mermaid\n  flowchart TB\n"
+                      "-   A --> B\n+   A --> C\n  ```\n~~~~\n")
+          charts ["flowchart TB\n  A --> B" "flowchart TB\n  A --> C"]
+          pic {:width 10 :height 5 :alt "Chart" :png "iVBORw0KGgoAA"}]
+      (with-redefs [book-proposal/publication-page (fn [& _] {:source source})
+                    book-proposal/check-directory (constantly [])
+                    book-chart-picture/render-pictures (fn [_ forms]
+                                                        (is (= charts forms))
+                                                        [pic pic])]
+        (#'book-build/publish! (str dir) output code [])
+        (let [html (slurp output)
+              doc (org.jsoup.Jsoup/parse html)]
+          (is (= 1 (count (.select doc ".figmark.fig-del img.book-chart-picture"))))
+          (is (= 1 (count (.select doc ".figmark.fig-add img.book-chart-picture"))))
+          (is (empty? (book-check/check-chart-pictures charts html))))))))
 
 (let [{:keys [fail error]} (binding [book-build/*highlight* false] (run-tests 'book-static-output-test))]
   (when (pos? (+ fail error)) (System/exit 1)))

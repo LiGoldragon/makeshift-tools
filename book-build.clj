@@ -7,8 +7,8 @@
 ;; lists and code fences. The structured source is a book in the to-the-living form: a title, a
 ;; Crystallization heading, proposals (### Proposal N: title), File:
 ;; lines, fenced text as panels signed in the margin, fenced code highlighted by tree-sitter as code
-;; blocks, and numbered rulings. Mermaid fences are escaped source, drawn by
-;; the artifact platform in the reader. Legacy drawing fences remain text. A failure to
+;; blocks, and numbered rulings. Ordinary output draws Mermaid fences with the
+;; pinned renderer and embeds fitted pictures. Legacy drawing fences remain text. A failure to
 ;; read or write a file is also an error (stderr line, exit 1). A paragraph opening with
 ;; **Destroy** or **Archive** wraps the deleted module that follows, shown
 ;; whole, in a record panel under the red margin with that mark. A ::: move
@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.3")
+(def version "0.1.5")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -48,6 +48,7 @@
 (def script-dir (str (fs/parent (fs/absolutize *file*))))
 ;; The checker's reading of a source's in-place proposals is the builder's too.
 (load-file (str (fs/path script-dir "book-check.clj")))
+(load-file (str (fs/path script-dir "book-chart-picture.clj")))
 ;; A proposal directory is read into a source by book-proposal.
 (load-file (str (fs/path script-dir "book-proposal.clj")))
 
@@ -1070,6 +1071,7 @@
 
 (def ^:dynamic *chart-style* nil)
 (def ^:dynamic *record-chart* nil)
+(def ^:dynamic *chart-picture-slot* nil)
 
 (defn- mermaid-html [lines]
   (let [authored (str/join "\n" lines)
@@ -1077,9 +1079,11 @@
                                         (book-chart-style/prepare-chart *chart-style* authored)
                                         {:source authored :findings []})]
     (when *record-chart* (*record-chart* (assoc prepared :authored authored)))
-    ;; The HTML parser consumes the first LF after a pre opener.
-    (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
-         (esc source) "</pre>")))
+    (if *chart-picture-slot*
+      (*chart-picture-slot* prepared)
+      ;; The HTML parser consumes the first LF after a pre opener.
+      (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
+           (esc source) "</pre>"))))
 
 (defn- chart-faults [charts]
   (let [sources (into [] (mapcat (fn [[i {:keys [authored source]}]]
@@ -2576,8 +2580,7 @@
                    (concat (book-check/check-built-page actual)
                            (book-check/check-publication-form manifest actual)
                            (book-check/check-proposal-artifact images slots actual)
-                           (when (not= (mapv :source charts) (book-check/mermaid-sources actual))
-                             [{:reason "proposal-artifact-mermaid-mismatch"}])))
+                           (book-check/check-chart-pictures (mapv :source charts) actual)))
              (conj findings {:reason "proposal-artifact-unreadable-or-empty" :artifact artifact})))
          findings))
      (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
@@ -2657,10 +2660,42 @@
       (*record-render-finding* "page style unavailable" (ex-message error))
       "")))
 
+(def ^:private chart-slot-pattern #"<!--book-chart-slot:([0-9]+)-->")
+
+(defn- chart-picture-page [html charts settings]
+  (if (empty? charts)
+    html
+    (let [numbers (mapv (comp parse-long second) (re-seq chart-slot-pattern html))]
+      (when-not (= numbers (vec (range 1 (inc (count charts)))))
+        (throw (ex-info (book-chart-picture/message settings :slots) {})))
+      (let [sources (mapv :source charts)
+            pictures (vec (book-chart-picture/render-pictures settings sources))]
+        (when-not (= (count charts) (count pictures))
+          (throw (ex-info (book-chart-picture/message settings :incomplete) {})))
+        (let [final (str/replace html chart-slot-pattern
+                      (fn [[_ n]]
+                        (let [i (dec (parse-long n))
+                              {:keys [width height alt png]} (pictures i)]
+                          (str "<img class=\"book-chart-picture\" data-book-chart=\"" (book-mermaid/source-digest (sources i))
+                               "\" alt=\"" (esc-attr alt) "\" width=\"" width "\" height=\"" height
+                               "\" style=\"" book-mermaid/picture-style "\" src=\"data:image/png;base64," png "\">"))))]
+          (let [max-bytes (get-in settings [:limits :pageBytes])]
+            (when (> (alength (.getBytes ^String final "UTF-8")) max-bytes)
+              (throw (ex-info (book-chart-picture/message settings :size max-bytes) {}))))
+          final)))))
+
 (defn- publish! [src-path out-path code-path args]
   (let [findings (volatile! [])
+        charts (volatile! [])
+        settings (delay (book-chart-picture/read-settings))
         directory? (fs/directory? src-path)
-        html (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
+        draft (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
+                       *chart-picture-slot* (fn [{:keys [findings] :as chart}]
+                                              (let [index (count (vswap! charts conj chart))]
+                                                (when-let [finding (first findings)]
+                                                  (throw (ex-info (book-chart-picture/message @settings :prepare
+                                                                     index (name (:reason finding))) {})))
+                                                (str "<!--book-chart-slot:" index "-->")))
                        *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])]
                (let [prior (optional-prior args)
                      code (page-code code-path)]
@@ -2669,7 +2704,8 @@
                    (do (when prior
                          (*record-render-finding* "prior comparison unavailable"
                                                   "prior-proposal-requires-proposal-directory"))
-                       (build (read-text src-path) code)))))]
+                       (build (read-text src-path) code)))))
+        html (if (seq @charts) (chart-picture-page draft @charts @settings) draft)]
     (spit out-path html :encoding "UTF-8")
     (doseq [[context finding] @findings] (report-finding! context finding))
     (report-check! "built page check" #(book-check/check-built-page html))
@@ -2686,7 +2722,9 @@
         (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--chart-style FILE] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
       (System/exit 1))
     (when (some #{"--figures"} (drop 2 args))
-      (binding [*out* *err*] (println "book-build: --figures is retired; Mermaid is drawn by the artifact platform"))
+      (binding [*out* *err*]
+        (try (println (book-chart-picture/message (book-chart-picture/read-settings) :retiredFigures))
+             (catch clojure.lang.ExceptionInfo error (println (ex-message error)))))
       (System/exit 1))
     (let [[src-path out-path] args
           ci (.indexOf args "--code")

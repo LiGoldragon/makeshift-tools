@@ -1893,7 +1893,7 @@
           :off))
       (catch Exception e (say (ex-message e))))))
 
-(def ^:private png-selector "img[src^=data:image/png]")
+(def ^:private png-selector "img[src^=data:image/png]:not([data-book-chart])")
 (def ^:private slot-selector "[data-proposal-image-slot]")
 
 (defn- module-artifact-shape [slots node]
@@ -1906,8 +1906,17 @@
 
     (instance? org.jsoup.nodes.Element node)
     (let [element ^org.jsoup.nodes.Element node]
-      ;; The source check plans numbered drawings without reading their SVG files.
-      (when-not (and (= "div" (.tagName element)) (.hasClass element "figure"))
+      (cond
+        (and (= "pre" (.tagName element)) (.hasClass element "mermaid"))
+        [:book-chart (book-mermaid/source-digest (.wholeText element))]
+
+        (and (= "img" (.tagName element)) (.hasAttr element "data-book-chart"))
+        [:book-chart (.attr element "data-book-chart")]
+
+        ;; The source check plans numbered drawings without reading their SVG files.
+        (and (= "div" (.tagName element)) (.hasClass element "figure")) nil
+
+        :else
         [(.tagName element)
          (into {} (map #(vector (.getKey %) (.getValue %)) (.asList (.attributes element))))
          (into [] (keep #(module-artifact-shape slots %)) (.childNodes element))]))))
@@ -1982,9 +1991,28 @@
           :else [])))))
 
 (defn mermaid-sources
-  "The escaped sources in the platform's chart slots, in reading order."
+  "The escaped sources in an intermediate chart projection, in reading order."
   [html]
   (mapv #(.wholeText %) (.select (org.jsoup.Jsoup/parse html) "pre.mermaid")))
+
+(defn check-chart-pictures
+  "Check ordered chart identity and responsive picture form, separately from authored PNGs."
+  [sources html]
+  (let [doc (org.jsoup.Jsoup/parse html)
+        pictures (.select doc ".book-chart-picture,[data-book-chart]")]
+    (cond-> []
+      (or (seq (.select doc "pre.mermaid"))
+          (not= (mapv book-mermaid/source-digest sources) (mapv #(.attr % "data-book-chart") pictures)))
+      (conj {:reason "proposal-artifact-mermaid-mismatch"})
+      (not-every? (fn [image]
+                    (and (= "img" (.tagName image))
+                         (.hasClass image "book-chart-picture")
+                         (not (str/blank? (.attr image "alt")))
+                         (every? #(re-matches #"[1-9][0-9]*" (.attr image %)) ["width" "height"])
+                         (= book-mermaid/picture-style (.attr image "style"))
+                         (str/starts-with? (.attr image "src") "data:image/png;base64,iVBORw0KGgo")))
+                  pictures)
+      (conj {:reason "proposal-artifact-chart-picture-invalid"}))))
 
 (defn- builder! []
   (System/setProperty "book-check.nested" "true")

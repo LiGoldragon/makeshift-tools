@@ -13,6 +13,23 @@
   (.encodeToString (Base64/getEncoder)
                    (.digest (MessageDigest/getInstance "SHA-256") bytes)))
 
+(def picture-style "display:block;max-inline-size:100%;block-size:auto")
+
+(defn source-digest [source]
+  (apply str (map #(format "%02x" (bit-and 255 %))
+                  (.digest (MessageDigest/getInstance "SHA-256") (.getBytes ^String source "UTF-8")))))
+
+(defn pinned-runtime
+  "Resolve the same exact browser and Mermaid bytes for parsing and for drawing."
+  []
+  (let [bundle (System/getenv "BOOK_MERMAID_BUNDLE")
+        chromium (System/getenv "BOOK_MERMAID_CHROMIUM")]
+    (when (and bundle chromium (fs/regular-file? bundle)
+               (fs/absolute? chromium) (fs/executable? chromium))
+      (let [bytes (fs/read-all-bytes bundle)]
+        (when (= bundle-sha256 (fingerprint bytes))
+          {:chromium chromium :bundle bytes})))))
+
 (defn- charset64 [s]
   (.encodeToString (Base64/getEncoder) (.getBytes ^String s "UTF-8")))
 
@@ -69,14 +86,9 @@
   [charts]
   (if (empty? charts)
     []
-    (let [bundle (System/getenv "BOOK_MERMAID_BUNDLE")
-          chromium (System/getenv "BOOK_MERMAID_CHROMIUM")
-          results (try
-                    (when (and bundle chromium (fs/regular-file? bundle)
-                               (fs/absolute? chromium) (fs/executable? chromium))
-                      (let [bytes (fs/read-all-bytes bundle)]
-                        (when (= bundle-sha256 (fingerprint bytes))
-                          (parse-batch chromium bytes charts))))
+    (let [results (try
+                    (when-let [{:keys [chromium bundle]} (pinned-runtime)]
+                      (parse-batch chromium bundle charts))
                     (catch Exception _ nil))]
       (if results
         (into [] (keep-indexed (fn [i reason]
