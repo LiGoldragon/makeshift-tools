@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.5")
+(def version "0.1.10")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -573,6 +573,11 @@
 
 (def ^:private bullet-re #"^(?:[-*] |\d+\. )")
 
+(defn- atx-heading [line]
+  (when-let [[_ marks text] (re-matches #"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$" line)]
+    (let [text (-> (or text "") (str/replace #"(?:^|[ \t]+)#+[ \t]*$" "") str/trim)]
+      [(str "h" (count marks)) text (str marks " " text)])))
+
 (defn- markdown-fence [line]
   (when-let [[_ indent marker language] (re-matches #"^( {0,3})(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)]
     {:indent (count indent) :marker marker :language language}))
@@ -595,7 +600,7 @@
           separator? #(and page? (rule? %))
           bullet? #(re-find (if page? #"^(?:[-*+] |\d+\. )" bullet-re) %)
           stop? (fn [j] (let [l (content j)]
-                          (or (str/starts-with? l "#") (markdown-fence l)
+                          (or (atx-heading l) (markdown-fence l)
                               (bullet? l) (separator? j) (table-at? content j))))]
       (loop [i 0 bodies []]
         (if (>= i n)
@@ -607,8 +612,8 @@
               (let [j (first (filter #(rule? %) (range 1 n)))]
                 (recur (inc j) (conj bodies [:fm (subvec content (inc i) j)])))
 
-              (re-find #"^#{1,6} " l)
-              (recur (inc i) (conj bodies [:heading l]))
+              (atx-heading l)
+              (recur (inc i) (conj bodies [:heading (nth (atx-heading l) 2)]))
 
               (separator? i)
               (recur (inc i) (conj bodies [:rule nil]))
@@ -622,7 +627,7 @@
 
               (bullet? l)
               (let [j (loop [j (inc i)]
-                        (if (and (< j n) (not (str/starts-with? (content j) "#"))
+                        (if (and (< j n) (not (atx-heading (content j)))
                                  (not (markdown-fence (content j)))
                                  (not (separator? j)) (not (table-at? content j)))
                           (recur (inc j)) j))
@@ -1670,6 +1675,10 @@
               ;; the Questions section is prose of its own, never a proposal's
               (re-find questions-heading l)
               (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i))) (conj [:para [l]])) [] nil)
+              (and (unfenced i) (atx-heading l)
+                   (not (and proposal (str/starts-with? l "  "))))
+              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i)))
+                                 (conj [:para [(nth (atx-heading l) 2)]])) [] proposal)
               (re-find skip l) (recur (inc i) out para proposal)
               :else (recur (inc i) out (conj para l) proposal))))))))))
 
