@@ -266,7 +266,17 @@ pre:has(>code[class*="language-"]){--scroll-shade:color-mix(in srgb,var(--fg) 45
     var(--hl-bg);padding:12px 14px;border-radius:6px;overflow-x:auto;overflow-y:hidden;height:max-content;max-width:100%;min-width:0;margin:0}
 pre>code[class*="language-"]{background:none;padding:0;white-space:pre;font-family:var(--f-code);font-size:.82rem;line-height:1.5;display:block;tab-size:4;position:relative;isolation:isolate;min-width:max-content}
 pre>code[class*="language-"],pre>code[class*="language-"] *{white-space:pre!important}
-@media (max-width:540px){pre>code[class*="language-"]{font-size:12px}body{font-size:16px}}
+@media (max-width:540px){
+  body{font-size:16px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+  :is(.diff,.module>header,.rulings,.rulings>ol,.choices){grid-template-columns:minmax(0,1fr)}
+  .proposal>header{grid-template-columns:auto minmax(0,1fr)}
+  .ctx{grid-template-columns:1.6rem minmax(0,1fr)}
+  .target>code{box-sizing:border-box;min-width:0}
+  table{overflow-wrap:normal}
+  pre{box-sizing:border-box}
+  pre.source-fallback{max-width:100%;height:max-content;overflow-x:auto}
+  pre>code[class*="language-"]{font-size:12px}
+}
 :where(*):has(pre>code[class*="language-"]){min-width:0}
 /* A change in code: one margin for a fence wholly added or removed; per line in the gutter otherwise. */
 pre.code-add{box-shadow:inset 4px 0 var(--add-edge),inset 8px 0 var(--rail)}

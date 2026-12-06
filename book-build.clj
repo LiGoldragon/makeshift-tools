@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.10")
+(def version "0.1.13")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -1503,6 +1503,14 @@
           (recur (subvec bs 1) (conj out (first bs))))))))
 
 (def ^:private proposal-heading #"(?U)^#{2,3} (Proposal \d+): ")
+
+(defn- authored-module-heading [line]
+  ;; This is the authored struct itself, not the locator of a snapshot.
+  (re-matches #"\{ (?:Spirit|Intent|Vision|Knowledge|Notion|Compensation|Inquiry|Role|Raw) [A-Za-z0-9][A-Za-z0-9_.-]* (?:[0-9]+(?:-[0-9]+)?|all) \}" line))
+
+(defn- legacy-change-number [line]
+  (when-let [[_ _ number title] (re-matches book-check/in-place-heading line)]
+    (when (= book-proposal/change-title title) number)))
 ;; The closing Questions section of a Proposal, Review or Account page.
 (def ^:private questions-heading #"^## Questions\s*\z")
 
@@ -1598,6 +1606,7 @@
         unfenced (set (book-check/unfenced-indices lines 0 n))
         skip #"(?U)^(<!--.*-->|Presentation\.\{.*\})\s*$"
         module-views (book-check/module-views lines)
+        authored? (not (or *move-context* (and *source-path* (fs/directory? *source-path*))))
         flush (fn [para proposal i]
                 (cond
                   proposal (proposal-para para proposal)
@@ -1629,6 +1638,8 @@
                                                          (str "proposal-image-directory-required: " (:filename figure))))
                               (when-not (and (:sign figure) (book-check/png-figure? figure))
                                 figure)))
+              module-heading (when (and authored? (unfenced i)) (authored-module-heading l))
+              change-number (when (unfenced i) (legacy-change-number l))
               before proposal
               proposal (cond (re-find proposal-heading l) (second (re-find proposal-heading l))
                              (and (empty? para)
@@ -1675,6 +1686,14 @@
               ;; the Questions section is prose of its own, never a proposal's
               (re-find questions-heading l)
               (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i))) (conj [:para [l]])) [] nil)
+              module-heading
+              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i)))
+                                 (conj [:module-declaration module-heading])) [] proposal)
+
+              change-number
+              (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i)))
+                                 (conj [:change-heading change-number])) [] proposal)
+
               (and (unfenced i) (atx-heading l)
                    (not (and proposal (str/starts-with? l "  "))))
               (recur (inc i) (-> out (cond-> (seq para) (into (flush para before i)))
@@ -2404,6 +2423,21 @@
                         (when-not @module-location
                           (str "<header><h3>" (inline (or title (str "Proposal " number))) "</h3></header>"))))
           (vreset! in-article true))
+
+        ;; A locator-only Change is still a heading, but does not name a
+        ;; module. If it frames an authored declaration, show that name once.
+        (= :change-heading (first b))
+        (do (vreset! proposal-number (second b))
+            (when-not (some #(= :module-declaration (first (get bs %))) [(dec i) (inc i)])
+              (emit (str "<h4>Proposal " (esc (second b)) ": " (esc book-proposal/change-title) "</h4>"))))
+
+        (= :module-declaration (first b))
+        (let [tag (cond
+                    (some #(= :change-heading (first (get bs %))) [(dec i) (inc i)]) "h4"
+                    (or @in-article @in-module) "h3"
+                    :else "h2")]
+          (emit (str "<" tag " class=\"module-declaration\"><code>"
+                     (esc (second b)) "</code></" tag ">")))
 
         ;; the marker itself draws nothing: its proposal's heading took the class
         (= :proposed (first b))
