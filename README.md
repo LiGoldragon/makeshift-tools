@@ -143,22 +143,21 @@ source and highlighting; the rejection (or validator failure) is reported on
 stderr after the HTML is written. A validator supplied through `--ethos-zero` or
 `--ethos-zero-real` uses the same `Check.{ [ «path» ] [] }` command contract.
 
-The ordinary `book-build SOURCE OUT.html` renders Mermaid with pinned Mermaid
-11.16.1 and Chromium. It embeds proportional PNG pictures with text alternatives
-instead of asking the artifact host to mount live charts. Changed charts retain
-their addition/removal margins. The page contains no chart runtime; if a chart
-cannot be rendered or the chart page exceeds 16 MB, the build refuses before
-writing the output. Chart-free pages do not start Chromium.
-The carrier's `book-chart-render.json` supplies raster settings and the upload
-byte limit; no extra publication argument selects them.
+Mermaid fences become escaped source in `<pre class="mermaid">`. The artifact
+platform supplies Mermaid 11.16.1 and draws the charts live. The page contains
+no chart runtime and there are no generated figure files or illustrator step.
+Changed charts retain their addition/removal margins. The live mount fits the
+whole chart proportionally at narrow widths; the page layout is in `book-code.html` (or `--code`).
 
 `book-check` runs the exact pinned Mermaid 11.16.1 parser, without drawing.
 `invalid-mermaid-chart` names the chart's ordinal and authored or configured
-form; `mermaid-parser-unavailable` is a separate refusal. The packaged builder
-and checker use the same pinned bundle and Chromium. Direct script runs may
-supply them with `BOOK_MERMAID_BUNDLE` and `BOOK_MERMAID_CHROMIUM`.
+form; `mermaid-parser-unavailable` is a separate refusal. The packaged checker
+provides its own parser; direct script runs may supply the pinned bundle and
+Chromium with `BOOK_MERMAID_BUNDLE` and `BOOK_MERMAID_CHROMIUM`.
 
-`book-chart-style.json` configures page-wide classes. Pass the same optional
+`book-chart-style.json` configures page-wide classes and compact flowchart layout.
+Plain quoted node and edge labels can wrap at word boundaries without changing
+their words or connections; the same layout is used on phones and desktops. Pass the same optional
 `--chart-style FILE` to the builder and checker to replace this configuration.
 Its `classDefs` are complete Mermaid declarations with fill, stroke and color.
 A `look` may be set once for the page (`classic`, `neo` or `handDrawn`).

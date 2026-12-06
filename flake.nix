@@ -59,9 +59,6 @@
         root = ./.;
         fileset = nixpkgs.lib.fileset.unions [
           ./book-build.clj
-          ./book-chart-picture.clj
-          ./book-chart-raster.js
-          ./book-chart-render.json
           ./book-chart-style.clj
           ./book-chart-style.json
           ./book-check.clj
@@ -79,13 +76,13 @@
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
-          version = "0.1.17";
+          version = "0.1.18";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH
             export BOOK_ETHOS=${environment.BOOK_ETHOS}
             export BOOK_GRAMMARS=${environment.BOOK_GRAMMARS}
-            ${pkgs.lib.optionalString (name == "book-check" || name == "book-build") ''
+            ${pkgs.lib.optionalString (name == "book-check") ''
               export BOOK_MERMAID_BUNDLE=${environment.BOOK_MERMAID_BUNDLE}
               export BOOK_MERMAID_CHROMIUM=${environment.BOOK_MERMAID_CHROMIUM}
               export FONTCONFIG_FILE=${environment.FONTCONFIG_FILE}

@@ -1,4 +1,5 @@
 {
+  "flowchartLayout": {"labelColumns": 12, "nodeSpacing": 4, "rankSpacing": 14, "padding": 4},
   "classDefs": [
     "classDef signal fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a",
     "classDef op fill:#dcfce7,stroke:#15803d,color:#14532d",

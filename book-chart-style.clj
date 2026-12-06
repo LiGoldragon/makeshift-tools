@@ -20,25 +20,35 @@
 (defn- complete-class? [definition]
   (every? (:properties definition) required-properties))
 
+(def ^:private spacing-keys ["nodeSpacing" "rankSpacing" "padding"])
+
+(defn- compact-layout? [layout]
+  (and (map? layout)
+       (= (set (keys layout)) (conj (set spacing-keys) "labelColumns"))
+       (pos-int? (get layout "labelColumns"))
+       (every? #(and (int? %) (not (neg? %))) (map layout spacing-keys))))
+
 (defn read-style
-  "Read the page palette and optional single look from the supplied JSON file."
+  "Read the page palette, look, and compact flowchart layout from the supplied JSON file."
   [path]
   (let [path (str (or path default-path))
         style (try (json/parse-string-strict (slurp path :encoding "UTF-8"))
                    (catch Exception e (throw (ex-info "mermaid-style-unavailable" {:path path} e))))
         classes (get style "classDefs" [])
         look (get style "look")
+        layout (get style "flowchartLayout")
         definitions (when (and (vector? classes) (every? string? classes))
                       (mapv #(let [line (str/replace % #";[ \t]*$" "")]
                                (when-not (re-find #"[\r\n;]" line) (class-definition line)))
                             classes))
         names (vec (mapcat :names definitions))]
-    (when-not (and (map? style) (every? #{"classDefs" "look"} (keys style))
+    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout"} (keys style))
                    definitions (every? #(and % (complete-class? %)) definitions)
                    (= (count names) (count (distinct names)))
-                   (or (nil? look) (#{"classic" "neo" "handDrawn"} look)))
+                   (or (nil? look) (#{"classic" "neo" "handDrawn"} look))
+                   (or (nil? layout) (compact-layout? layout)))
       (throw (ex-info "invalid-mermaid-style" {:path path})))
-    {:class-defs classes :look look}))
+    {:class-defs classes :look look :flowchart-layout layout}))
 
 (defn- front-matter [source]
   (let [lines (str/split source #"\n" -1)
@@ -177,38 +187,60 @@
 (defn- config-line? [line]
   (re-find #"^(?:config|\"config\"|'config')[ \t]*:" line))
 
-(defn- append-look [{:keys [lines open close fields parsed]} look]
-  (cond
-    (nil? close)
-    (into ["---" "config:" (str "  look: " look) "---"] lines)
+(defn- append-config [{:keys [lines open close fields parsed]} entries]
+  (let [indented (fn [indent] (map #(str indent %) entries))]
+    (cond
+      (nil? close)
+      (into (vec (concat ["---" "config:"] (indented "  ") ["---"])) lines)
 
-    (= ::invalid parsed) nil
+      (= ::invalid parsed) nil
 
-    (not (and (map? parsed) (contains? parsed "config")))
-    (into (conj (subvec lines 0 (inc open)) "config:" (str "  look: " look))
-          (subvec lines (inc open)))
+      (not (and (map? parsed) (contains? parsed "config")))
+      (into (into (conj (subvec lines 0 (inc open)) "config:") (indented "  "))
+            (subvec lines (inc open)))
 
-    :else
-    (when-let [offset (first (keep-indexed #(when (config-line? %2) %1) fields))]
-      (let [at (+ (inc open) offset)
-            line (get lines at)
-            flow (re-find #"^((?:config|\"config\"|'config')[ \t]*:[ \t]*\{)(.*)$" line)]
-        (cond
-          flow (let [[_ prefix remainder] flow
-                     next-token (first (str/triml (str/join "\n" (cons remainder (subvec lines (inc at) close)))))]
-                 (assoc lines at (str prefix "look: " look (when-not (= \} next-token) ", ") remainder)))
-          (and (map? (get parsed "config"))
-               (re-matches #"^(?:config|\"config\"|'config')[ \t]*:[ \t]*(?:#.*)?$" line))
-          (let [indent (or (some->> (subvec lines (inc at) close)
-                                   (remove str/blank?)
-                                   (remove #(str/starts-with? (str/triml %) "#"))
-                                   first
-                                   (re-find #"^[ \t]+")) "  ")]
-            (into (conj (subvec lines 0 (inc at)) (str indent "look: " look))
-                  (subvec lines (inc at))))
-          :else nil)))))
+      :else
+      (when-let [offset (first (keep-indexed #(when (config-line? %2) %1) fields))]
+        (let [at (+ (inc open) offset)
+              line (get lines at)
+              flow (re-find #"^((?:config|\"config\"|'config')[ \t]*:[ \t]*\{)(.*)$" line)]
+          (cond
+            flow (let [[_ prefix remainder] flow
+                       next-token (first (str/triml (str/join "\n" (cons remainder (subvec lines (inc at) close)))))]
+                   (assoc lines at (str prefix (str/join ", " entries) (when-not (= \} next-token) ", ") remainder)))
+            (and (map? (get parsed "config"))
+                 (re-matches #"^(?:config|\"config\"|'config')[ \t]*:[ \t]*(?:#.*)?$" line))
+            (let [indent (or (some->> (subvec lines (inc at) close)
+                                     (remove str/blank?)
+                                     (remove #(str/starts-with? (str/triml %) "#"))
+                                     first
+                                     (re-find #"^[ \t]+")) "  ")]
+              (into (into (subvec lines 0 (inc at)) (indented indent))
+                    (subvec lines (inc at))))
+            :else nil))))))
 
 (def ^:private flowchart-kinds #{"flowchart" "graph"})
+
+(def ^:private flowchart-prose
+  ;; A bracket-quoted node label or a quoted edge label containing plain prose.
+  ;; Keep syntax examples, formatting, comments and other quoted tokens intact.
+  (re-pattern (str "%%[^\\n]*|"
+                   "((?:\\[\\h*|--\\h+)\")([\\p{L}\\p{M}\\p{N}.,:!?'’–— -]+)(\"(?=\\h*(?:\\]|--[>xo-])))|"
+                   quoted-token)))
+
+(defn- wrap-flowchart-labels [body columns]
+  (str/replace body flowchart-prose
+               (fn [[original prefix label suffix]]
+                 (if (and label (= label (str/trim label)) (not (str/includes? label "  ")))
+                   (let [lines (reduce (fn [lines word]
+                                         (if-let [line (peek lines)]
+                                           (if (<= (+ (count line) 1 (count word)) columns)
+                                             (conj (pop lines) (str line " " word))
+                                             (conj lines word))
+                                           [word]))
+                                       [] (str/split label #" "))]
+                     (str prefix (str/join "<br/>" lines) suffix))
+                   original))))
 
 (defn prepare-chart
   "Apply the page style only to a chart with no forbidden authored settings."
@@ -246,7 +278,20 @@
                    (when (contains? settings "look")
                      [{:reason "mermaid-look-forbidden" :authored-look (get settings "look")}])))
         add-look? (and look (look-kinds kind))
-        styled-lines (when (and (empty? findings) add-look?) (append-look front look))
+        layout (:flowchart-layout style)
+        wrapped (when (and layout (empty? findings) (flowchart-kinds kind))
+                  (wrap-flowchart-labels body (get layout "labelColumns")))
+        compact? (and wrapped (not= wrapped body))
+        add-layout? (and compact? (not (contains? settings "flowchart")))
+        entries (cond-> []
+                  add-look? (conj (str "look: " look))
+                  add-layout? (conj (str "flowchart: " (json/generate-string (select-keys layout spacing-keys)))))
+        front (if compact?
+                (update front :lines #(into (if-let [close (:close front)] (subvec % 0 (inc close)) [])
+                                            (str/split wrapped #"\n" -1)))
+                front)
+        styled-lines (when (empty? findings)
+                       (if (seq entries) (append-config front entries) (:lines front)))
         add-classes? (and (class-kinds kind) (seq (:class-defs style)))
         title (get parsed "title")]
     (assoc

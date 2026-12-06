@@ -490,6 +490,18 @@
           (fence-open line) (recur (inc k) (fence-open line) k (conj out k))
           :else (recur (inc k) nil nil (conj out nil)))))))
 
+(defn- table-ids
+  "Each unfenced Markdown row belongs to its complete table, including the header."
+  [lines fences]
+  (loop [i 0 out []]
+    (if (>= i (count lines))
+      out
+      (if (and (nil? (fences i)) (book-check/markdown-table-at? lines i))
+        (let [end (book-check/markdown-table-end lines i)
+              end (or (first (filter fences (range i end))) end)]
+          (recur end (into out (repeat (- end i) [:table i]))))
+        (recur (inc i) (conj out nil))))))
+
 (defn- op-fences [ops base-fences copy-fences]
   (mapv (fn [{:keys [b c]}]
           (cond-> #{}
@@ -501,11 +513,11 @@
   (or (and b (base-fences b)) (and c (copy-fences c))))
 
 (defn- change-regions
-  "The [start end] position intervals of the ops that change, each widened to hold whole
-  every fence it touches, and merged where they meet."
-  [ops fences]
+  "The [start end] position intervals of the ops that change, each widened to hold
+  every fence or Markdown table it touches whole, and merged where they meet."
+  [ops blocks]
   (let [positions-of (reduce (fn [m [p keys]] (reduce #(update %1 %2 (fnil conj []) p) m keys))
-                             {} (map-indexed vector fences))
+                             {} (map-indexed vector blocks))
         span (fn [key] [(apply min (positions-of key)) (apply max (positions-of key))])
         merge-intervals (fn [intervals]
                           (reduce (fn [merged [s e]]
@@ -515,7 +527,7 @@
                                   [] (sort intervals)))
         widen (fn [[s e]]
                 (reduce (fn [[s e] p]
-                          (reduce (fn [[s e] key] (let [[fs fe] (span key)] [(min s fs) (max e fe)])) [s e] (fences p)))
+                          (reduce (fn [[s e] key] (let [[fs fe] (span key)] [(min s fs) (max e fe)])) [s e] (blocks p)))
                         [s e] (range s (inc e))))]
     (loop [intervals (merge-intervals (for [[p op] (map-indexed vector ops) :when (not= :keep (:sign op))] [p p]))]
       (let [widened (merge-intervals (map widen intervals))]
@@ -622,40 +634,63 @@
 (defn- with-blank-before [out]
   (if (or (empty? out) (str/blank? (peek out))) out (conj out "")))
 
-(defn- split-description [front]
+(defn- split-description [front keep-description?]
   (let [fields (front-fields front)
-        description (first (filter #(= "description" (:key %)) fields))]
+        description (when-not keep-description?
+                      (first (filter #(= "description" (:key %)) fields)))]
     {:description (when description
                     (let [text (str/join " " (remove str/blank? (str/split-lines (field-text description))))]
                       (if (str/blank? text) "None" text)))
      :fields (filterv #(and (not (identical? description %)) (not= "type" (:key %))) fields)}))
 
+(defn- module-parts [{:keys [path]} text]
+  (let [{:keys [front body]} (when text (front-matter-and-body text))
+        body (or body [])
+        close (when (and (str/ends-with? path ".md")
+                         (= "::: description" (first body)))
+                (first (filter #(= ":::" (body %)) (range 1 (count body)))))
+        read (when close (book-check/description-sides (subvec body 1 close)))
+        subtitle (when-not (:signed read) (:current read))
+        start (if subtitle
+                (or (first (remove #(str/blank? (body %)) (range (inc close) (count body))))
+                    (count body))
+                0)
+        metadata (split-description front (some? subtitle))]
+    (assoc metadata :body (subvec body start) :body-offset start
+           :description (or subtitle (:description metadata))
+           :subtitle? (some? subtitle))))
+
 (defn- prepare-module
   "A module of the manifest read for comparison: the entry, its lines before and after,
   and the ops between them."
   [{:keys [state] :as entry} base-text copy-text compare-ops]
-  (let [old (when base-text (front-matter-and-body base-text))
-        new (when copy-text (front-matter-and-body copy-text))
-        base (or (:body old) [])
-        copy (or (:body new) [])
+  (let [{base :body :as old} (module-parts entry base-text)
+        {copy :body :as new} (module-parts entry copy-text)
         base-fences (fence-ids base)
         copy-fences (fence-ids copy)
         raw-ops (diff-ops base copy)
         ops (if compare-ops
               (vec (compare-ops raw-ops (partial in-module-fence? base-fences copy-fences)))
               raw-ops)
-        old-meta (split-description (:front old))
-        new-meta (split-description (:front new))]
+        fences (op-fences ops base-fences copy-fences)
+        blocks (if (str/ends-with? (:path entry) ".md")
+                 (mapv into fences (op-fences ops (table-ids base base-fences)
+                                             (table-ids copy copy-fences)))
+                 fences)]
     {:entry entry
      :new? (= state :new)
      :ops ops
-     :fences (op-fences ops base-fences copy-fences)
-     :old-description (:description old-meta)
-     :new-description (:description new-meta)
-     :old-fields (:fields old-meta)
-     :new-fields (:fields new-meta)
-     :old-front (vec (mapcat :raw (:fields old-meta)))
-     :new-front (vec (mapcat :raw (:fields new-meta)))}))
+     :fences fences
+     :blocks blocks
+     :old-description (:description old)
+     :new-description (:description new)
+     :subtitle? (if (:description new) (:subtitle? new) (:subtitle? old))
+     :old-body-offset (:body-offset old)
+     :new-body-offset (:body-offset new)
+     :old-fields (:fields old)
+     :new-fields (:fields new)
+     :old-front (vec (mapcat :raw (:fields old)))
+     :new-front (vec (mapcat :raw (:fields new)))}))
 
 (defn- numbered-moves
   "The moves between the prepared modules, each with its number and its place in both."
@@ -697,7 +732,7 @@
   "The lines of one module's view: its heading, its description, and its body whole with
   every change standing in its place."
   [modules index m state next-number!]
-  (let [{:keys [entry ops fences new? revised-new? uncompared? old-description new-description old-fields new-fields new-front front-ops]} (modules m)
+  (let [{:keys [entry ops blocks new? revised-new? uncompared? old-description new-description subtitle? old-fields new-fields new-front front-ops]} (modules m)
         whole-addition? (and new? (not revised-new?))
         move-at (index m)
         heading (str "## " (book-check/module-location-text entry) (cond revised-new? ", a revised new file" new? ", a new file"))
@@ -718,7 +753,7 @@
                 (seq new-front) (front-source (if whole-addition? (map #(signed "+" %) new-front) new-front)))
         regions (if whole-addition?
                   (if (seq ops) [[0 (dec (count ops))]] [])
-                  (change-regions ops fences))
+                  (change-regions ops blocks))
         prefix (-> [heading ""]
                    (into (when description (concat description [""])))
                    (into front-heading))
@@ -726,6 +761,9 @@
         front-placement (when front
                           {:line (count prefix) :length (count front)
                            :old old-fields :new new-fields})
+        subtitle-placement (when (and description subtitle?)
+                             {:line (+ 2 (if (or whole-addition? (= old-description new-description)) 0 2))
+                              :subtitle true})
         tail-after-head? (boolean (and (not uncompared?)
                                        (or (and (not whole-addition?) (not= old-description new-description))
                                            front-heading)))
@@ -768,7 +806,7 @@
               out (-> out (into plain) (render-region [s e]) with-blank-before)]
           (recur (rest regions) (inc e) out true))
         (let [[plain _] (plain-lines (map :text (subvec ops p)) tail?)]
-          {:lines (into out plain) :front-matter front-placement})))))
+          {:lines (into out plain) :placements (keep identity [subtitle-placement front-placement])})))))
 
 (defn prior-options
   "Read the optional pin pair from command options, with each input present exactly once."
@@ -871,7 +909,8 @@
           ops))
 
 (defn- module-images
-  [directory previous kind {:keys [entry new? ops fences old-description new-description old-front new-front]}
+  [directory previous kind {:keys [entry new? ops fences old-description new-description old-front new-front
+                                    old-body-offset new-body-offset]}
    moves record-finding!]
   (when (str/ends-with? (:path entry) ".md")
     (let [location (book-check/module-location-text entry)
@@ -898,7 +937,8 @@
                                                      (if (and previous (= :del sign)) previous directory) figure))
                             :module location
                             :new-module? new? :revised-new? (boolean previous) :sign sign
-                            :body-line (inc (if (= :del sign) b c)) :text text))))))
+                            :body-line (inc (if (= :del sign) (+ b old-body-offset) (+ c new-body-offset)))
+                            :text text))))))
             (map-indexed vector ops)))))
 
 (defn- comparison-text [root {:keys [state repository path revision]} previous]
@@ -952,10 +992,11 @@
         moves (numbered-moves modules next-number!)
         index (move-index modules moves)
         projection (reduce (fn [{:keys [lines front-matter]} m]
-                             (let [{view :lines front :front-matter} (module-view modules index m state next-number!)]
+                             (let [{view :lines placements :placements} (module-view modules index m state next-number!)]
                                {:lines (into lines (conj view ""))
-                                :front-matter (cond-> front-matter
-                                                front (assoc (+ (count lines) (:line front)) front))}))
+                                :front-matter (into front-matter
+                                                    (map (fn [placement] [(+ (count lines) (:line placement)) placement]))
+                                                    placements)}))
                            {:lines [(str "Presentation.{ " title " " kind " }") ""
                                     (str "# " title) "" (book-check/presentation-signature creator) ""]
                             :front-matter {}}

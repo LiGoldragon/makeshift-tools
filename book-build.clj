@@ -7,8 +7,8 @@
 ;; lists and code fences. The structured source is a book in the to-the-living form: a title, a
 ;; Crystallization heading, proposals (### Proposal N: title), File:
 ;; lines, fenced text as panels signed in the margin, fenced code highlighted by tree-sitter as code
-;; blocks, and numbered rulings. Ordinary output draws Mermaid fences with the
-;; pinned renderer and embeds fitted pictures. Legacy drawing fences remain text. A failure to
+;; blocks, and numbered rulings. Mermaid fences are drawn live by the artifact
+;; platform. Legacy drawing fences remain text. A failure to
 ;; read or write a file is also an error (stderr line, exit 1). A paragraph opening with
 ;; **Destroy** or **Archive** wraps the deleted module that follows, shown
 ;; whole, in a record panel under the red margin with that mark. A ::: move
@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.13")
+(def version "0.1.14")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -48,7 +48,6 @@
 (def script-dir (str (fs/parent (fs/absolutize *file*))))
 ;; The checker's reading of a source's in-place proposals is the builder's too.
 (load-file (str (fs/path script-dir "book-check.clj")))
-(load-file (str (fs/path script-dir "book-chart-picture.clj")))
 ;; A proposal directory is read into a source by book-proposal.
 (load-file (str (fs/path script-dir "book-proposal.clj")))
 
@@ -83,8 +82,10 @@
 
 (def ^:private inline-moved-mark-re #"\[\[moved to: ([^\[\]]+)\]\]")
 
+(def ^:private inline-strike-re #"(?<![~\\])~~(?=\S)(.+?)(?<=\S)~~(?!~)")
+
 (defn inline
-  "Escape text; render proposal marks, `code`, links and **bold**. Proposal
+  "Escape text; render proposal marks, `code`, links, **bold** and ~~strike~~. Proposal
   marks are [+added+], [-removed-], and [~moved from <module>: text~]; a
   mark may hold a code span, which stands in it as one word. `[[moved to:
   repo › path]]` is the small \"Moved to\" block, inline in the line."
@@ -103,6 +104,7 @@
                             "<a href=\"#" (module-anchor location) "\">" location "</a></span>")))
         (str/replace #"\*\*(?=\S)(.+?)(?<=\S)\*\*" "<strong>$1</strong>")
         (str/replace #"(?<!\*)\*(?=\S)([^*]+?)(?<=\S)\*(?!\*)" "<em>$1</em>")
+        (str/replace inline-strike-re "<s>$1</s>")
         (str/replace #"\[~moved from ([^:\]]+):\s*(.+?)~\]"
                      "<span class=\"moved\"><span class=\"moved-origin\">from $1:</span> $2</span>")
         (str/replace #"\[-(.+?)-\]" "<del>$1</del>")
@@ -534,21 +536,9 @@
   (boolean (or (diagram? lines)
                (some #(re-find #"\+-{2,}\+|[\u2500-\u257f]" %) lines))))
 
-(defn table-sep?
-  "A table's separator row: dashes between pipes, a colon marking alignment."
-  [l]
-  (boolean (and (str/includes? l "|")
-                (re-matches #"(?U)\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*" l))))
-
-(defn table-at?
-  "Line i of ls opens a table: a row with pipes over a separator row."
-  [ls i]
-  (and (< (inc i) (count ls)) (str/includes? (ls i) "|") (table-sep? (ls (inc i)))))
-
-(defn table-end
-  "The index past the last row of the table opening at i."
-  [ls i]
-  (loop [j (+ i 2)] (if (and (< j (count ls)) (str/includes? (ls j) "|")) (recur (inc j)) j)))
+(def table-sep? book-check/markdown-table-sep?)
+(def table-at? book-check/markdown-table-at?)
+(def table-end book-check/markdown-table-end)
 
 (defn- cells [l]
   (let [t (strip l)
@@ -647,12 +637,20 @@
                         (if (and (< j n) (not (stop? j))) (recur (inc j)) j))]
                 (recur j (conj bodies [:p (join-lines (subvec content i j))]))))))))))
 
+(def ^:private token-re #"\[\[moved to: [^\[\]]+\]\]|`[^`]*`|[\p{L}\p{N}_-]+|\s+|[^\s]")
+
 (defn tokens
   "Words (letters, digits, _ and -), single punctuation marks, whitespace
   runs, `code` spans and inline moved marks, each one token; joined back with no
   separator they give the text."
   [s]
-  (vec (re-seq #"\[\[moved to: [^\[\]]+\]\]|`[^`]*`|[\p{L}\p{N}_-]+|\s+|[^\s]" s)))
+  (vec (re-seq token-re s)))
+
+(def ^:private prose-token-re (re-pattern (str inline-strike-re "|" token-re)))
+
+(defn- prose-tokens [s]
+  ;; Keep both delimiters in the same word-diff chunk; code diff still uses tokens.
+  (mapv first (re-seq prose-token-re s)))
 
 (defn word-diff
   "Longest-common-subsequence diff of two token vectors, as a vector of
@@ -717,7 +715,7 @@
   "One text: unchanged tokens plain, removed in <del>, added in <ins>; spacing
   is kept as written, and a lone space or mark between two edits joins them."
   [old new fmt]
-  (->> (word-diff (tokens old) (tokens new))
+  (->> (word-diff (prose-tokens old) (prose-tokens new))
        chunks
        fold-chunks
        (map (fn [[kind x y]]
@@ -739,19 +737,22 @@
   (replacement-html (str "<p>" (marked old new inline) "</p>")))
 
 (defn- description-view-html
-  "A description stands in its labelled box, with the body's marks when changed."
-  [{:keys [current added signed]}]
-  (let [p #(str "<p>" % "</p>")
-        side #(str "<div class=\"" %1 "\">" (p %2) "</div>")]
-    (str "<section class=\"description\"><div class=\"description-label\">Description</div>"
-         (if-not signed
-           (p (inline current))
-           (str "<div class=\"diff\">"
-                (cond (and current added) (replacement-html (p (marked current added inline)))
-                      added (side "add" (inline added))
-                      :else (side "del" (inline current)))
-                "</div>"))
-         "</section>")))
+  "An authored description is the module subtitle; front-matter descriptions
+  retain their labelled box and both retain the existing change marks."
+  ([read] (description-view-html read false))
+  ([{:keys [current added signed]} subtitle?]
+   (let [p #(str (if subtitle? "<p class=\"module-subtitle\">" "<p>") % "</p>")
+         side #(str "<div class=\"" %1 "\">" (p %2) "</div>")
+         content (if-not signed
+                   (p (inline current))
+                   (str "<div class=\"diff\">"
+                        (cond (and current added) (replacement-html (p (marked current added inline)))
+                              added (side "add" (inline added))
+                              :else (side "del" (inline current)))
+                        "</div>"))]
+     (if subtitle? content
+         (str "<section class=\"description\"><div class=\"description-label\">Description</div>"
+              content "</section>")))))
 
 (defn description-html [lines]
   (description-view-html (book-check/description-sides (vec lines))))
@@ -1031,13 +1032,32 @@
                                 (when (pos? b) (str "<ins>" (highlighted-slice new-html n (+ n b)) "</ins>")))))))
       (str/join out))))
 
+(defn- marked-sketch-items
+  "A projected Ethos sketch can already bear a whole side's authored signs.
+  Read that inner margin once; all other code goes through the outer diff alone."
+  [items]
+  (let [substantive (remove #(blank? (second %)) items)
+        whole-new? (every? #(= :add (first %)) substantive)
+        nested-adds (map second (filter #(= :add (first %)) substantive))
+        prefixes (map #(re-find #"^[+-] " %) nested-adds)]
+    (if (and (seq prefixes) (every? some? prefixes) (apply = prefixes)
+             (or whole-new? (= "+ " (first prefixes))))
+      (let [inner-kind (if (= "- " (first prefixes)) :del :add)]
+        (mapv (fn [[kind content :as item]]
+                (if (= :add kind)
+                  (if (blank? content) [inner-kind content] (code-sign content))
+                  item))
+              items))
+      items)))
+
 (defn signed-code-html
   "A code fence written as a change; nil when no line is signed. Wholly added
   or wholly removed, it is one fence with a green or red margin. Otherwise the
   module as it stands and as proposed are each highlighted whole, then the
   replaced lines print once, with token marks on their syntax highlights."
   [lang lines]
-  (let [items (mapv code-sign lines)
+  (let [items (cond-> (mapv code-sign lines)
+                (and *changed-ethos-is-fragment* (= lang "ethos sketch")) marked-sketch-items)
         lang (if (= lang "") (or (guess-code-language (mapv second items)) "text") lang)
         kinds (set (map first (remove #(and (= :ctx (first %)) (blank? (second %))) items)))]
     (cond
@@ -1076,19 +1096,15 @@
 
 (def ^:dynamic *chart-style* nil)
 (def ^:dynamic *record-chart* nil)
-(def ^:dynamic *chart-picture-slot* nil)
-
 (defn- mermaid-html [lines]
   (let [authored (str/join "\n" lines)
         {:keys [source] :as prepared} (if *chart-style*
                                         (book-chart-style/prepare-chart *chart-style* authored)
                                         {:source authored :findings []})]
     (when *record-chart* (*record-chart* (assoc prepared :authored authored)))
-    (if *chart-picture-slot*
-      (*chart-picture-slot* prepared)
-      ;; The HTML parser consumes the first LF after a pre opener.
-      (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
-           (esc source) "</pre>"))))
+    ;; The HTML parser consumes the first LF after a pre opener.
+    (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
+         (esc source) "</pre>")))
 
 (defn- chart-faults [charts]
   (let [sources (into [] (mapcat (fn [[i {:keys [authored source]}]]
@@ -1648,7 +1664,7 @@
                              (and (empty? para) (str/starts-with? l "## ")) nil
                              :else proposal)]
           (cond
-            (contains? front-matter i)
+            (some? (:length (front-matter i)))
             (let [{:keys [length old new]} (front-matter i)]
               (recur (+ i length) (conj (cond-> out (seq para) (into (flush para proposal i)))
                                         [:front-matter old new]) [] proposal))
@@ -1657,7 +1673,9 @@
             (recur (inc i) (conj (cond-> out (seq para) (into (flush para proposal i))) [:proposed]) [] proposal)
 
             (re-matches legacy-opener l)
-            (let [[next-index block] (legacy-container lines i)]
+            (let [[next-index block] (legacy-container lines i)
+                  block (cond-> block
+                          (and (= :description (first block)) (:subtitle (front-matter i))) (conj true))]
               (recur next-index (conj (cond-> out (seq para) (into (flush para proposal i))) block) [] proposal))
 
             (and (markdown-fence l) (not (str/starts-with? l "  ")))
@@ -2462,7 +2480,10 @@
 
         ;; a module's description, at the head of its view or proposal
         (= :description (first b))
-        (emit (description-html (second b)))
+        (let [[_ lines subtitle?] b]
+          (emit (if subtitle?
+                  (description-view-html (book-check/description-sides lines) true)
+                  (description-html lines))))
 
         (= :front-matter (first b))
         (emit (front-matter-html (second b) (nth b 2)))
@@ -2549,6 +2570,20 @@
                          "<p class=\"mlabel\">not read by current Ethos</p>")
                        (code-html lang lines)))
 
+            ;; Directory projections sign authored fence contents too. Their text
+            ;; is code; only synthetic :per-line text blocks are change prose.
+            (and *changed-ethos-is-fragment* @module-md (= raw-lang "text") (not per-line))
+            (let [changed? (in-change?)
+                  shown (if (:bare (meta b))
+                          (or (if changed?
+                                (some-> (unsign-lines lines) guess-code-language)
+                                (bare-code-language lines))
+                              "text")
+                          "text")]
+              (emit (if changed?
+                      (or (signed-code-html shown lines) (code-html shown lines))
+                      (code-html shown lines))))
+
             (or (and module-sheet? (or md? (not (diagram? lines))))
                 (and md? (or (not (in-change?)) (not-any? signed-line? lines))))
             (emit (str "<div class=\"markdown\">"
@@ -2623,7 +2658,8 @@
                    (concat (book-check/check-built-page actual)
                            (book-check/check-publication-form manifest actual)
                            (book-check/check-proposal-artifact images slots actual)
-                           (book-check/check-chart-pictures (mapv :source charts) actual)))
+                           (when (not= (mapv :source charts) (book-check/mermaid-sources actual))
+                             [{:reason "proposal-artifact-mermaid-mismatch"}])))
              (conj findings {:reason "proposal-artifact-unreadable-or-empty" :artifact artifact})))
          findings))
      (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
@@ -2703,42 +2739,10 @@
       (*record-render-finding* "page style unavailable" (ex-message error))
       "")))
 
-(def ^:private chart-slot-pattern #"<!--book-chart-slot:([0-9]+)-->")
-
-(defn- chart-picture-page [html charts settings]
-  (if (empty? charts)
-    html
-    (let [numbers (mapv (comp parse-long second) (re-seq chart-slot-pattern html))]
-      (when-not (= numbers (vec (range 1 (inc (count charts)))))
-        (throw (ex-info (book-chart-picture/message settings :slots) {})))
-      (let [sources (mapv :source charts)
-            pictures (vec (book-chart-picture/render-pictures settings sources))]
-        (when-not (= (count charts) (count pictures))
-          (throw (ex-info (book-chart-picture/message settings :incomplete) {})))
-        (let [final (str/replace html chart-slot-pattern
-                      (fn [[_ n]]
-                        (let [i (dec (parse-long n))
-                              {:keys [width height alt png]} (pictures i)]
-                          (str "<img class=\"book-chart-picture\" data-book-chart=\"" (book-mermaid/source-digest (sources i))
-                               "\" alt=\"" (esc-attr alt) "\" width=\"" width "\" height=\"" height
-                               "\" style=\"" book-mermaid/picture-style "\" src=\"data:image/png;base64," png "\">"))))]
-          (let [max-bytes (get-in settings [:limits :pageBytes])]
-            (when (> (alength (.getBytes ^String final "UTF-8")) max-bytes)
-              (throw (ex-info (book-chart-picture/message settings :size max-bytes) {}))))
-          final)))))
-
 (defn- publish! [src-path out-path code-path args]
   (let [findings (volatile! [])
-        charts (volatile! [])
-        settings (delay (book-chart-picture/read-settings))
         directory? (fs/directory? src-path)
-        draft (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
-                       *chart-picture-slot* (fn [{:keys [findings] :as chart}]
-                                              (let [index (count (vswap! charts conj chart))]
-                                                (when-let [finding (first findings)]
-                                                  (throw (ex-info (book-chart-picture/message @settings :prepare
-                                                                     index (name (:reason finding))) {})))
-                                                (str "<!--book-chart-slot:" index "-->")))
+        html (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
                        *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])]
                (let [prior (optional-prior args)
                      code (page-code code-path)]
@@ -2747,8 +2751,7 @@
                    (do (when prior
                          (*record-render-finding* "prior comparison unavailable"
                                                   "prior-proposal-requires-proposal-directory"))
-                       (build (read-text src-path) code)))))
-        html (if (seq @charts) (chart-picture-page draft @charts @settings) draft)]
+                       (build (read-text src-path) code)))))]
     (spit out-path html :encoding "UTF-8")
     (doseq [[context finding] @findings] (report-finding! context finding))
     (report-check! "built page check" #(book-check/check-built-page html))
@@ -2765,9 +2768,7 @@
         (println "usage: bb book-build.clj SOURCE.md|DIRECTORY OUT.html [--code book-code.html] [--chart-style FILE] [--ethos-zero REF] [--ethos-zero-real REF] [--prior-proposal STORE_DIRECTORY --prior-sha256 NAR_SRI]"))
       (System/exit 1))
     (when (some #{"--figures"} (drop 2 args))
-      (binding [*out* *err*]
-        (try (println (book-chart-picture/message (book-chart-picture/read-settings) :retiredFigures))
-             (catch clojure.lang.ExceptionInfo error (println (ex-message error)))))
+      (binding [*out* *err*] (println "book-build: --figures is retired; Mermaid is drawn by the artifact platform"))
       (System/exit 1))
     (let [[src-path out-path] args
           ci (.indexOf args "--code")

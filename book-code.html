@@ -108,6 +108,7 @@ body>*{min-width:0;margin:0}
 h1,h2,h3{font-family:var(--f-label);text-wrap:balance;line-height:1.25}
 h1,.book-title{font-size:1.65rem;font-weight:600;letter-spacing:.005em;margin-block:4px}
 p.book-subtitle{color:var(--muted);font-size:.95rem;margin-block:-14px 0}
+p.module-subtitle{color:var(--muted);font-size:.95rem;overflow-wrap:anywhere}
 h2{font-size:1.18rem;font-weight:600;margin:0}
 h3{font-size:1rem;font-weight:600;margin:.4em 0 .2em}
 p,ul,ol{margin:0}
@@ -120,9 +121,15 @@ a{color:var(--accent)}
    (a page without a doctype is in quirks mode, where the body is held to the screen's height) shrinks it to nothing and the
    next element overlaps it. A min-height does not stop that; a definite height does: height:max-content is the whole content height. */
 .figure{overflow-x:auto;overflow-y:hidden;height:max-content;max-width:100%;min-width:0}
-/* Layout configuration for the artifact's live chart mount; no chart theme. */
-.mermaid-diagram{overflow-x:auto;max-width:100%;min-width:0}
-.mermaid-diagram>svg{max-width:none!important}
+/* The artifact platform mounts inline SVG from escaped Mermaid source. Fit the
+   SVG itself; default shapes follow the page, not the explicitly assigned classes. */
+:is(.mermaid-diagram,pre.mermaid){max-width:100%;min-width:0}
+:is(.mermaid-diagram,pre.mermaid)>svg{display:block;width:100%;height:auto}
+:is(.mermaid-diagram,pre.mermaid)>svg .node.default>.label-container:not([style*="fill:"]){fill:var(--chip)!important;stroke:var(--muted)!important}
+:is(.mermaid-diagram,pre.mermaid)>svg .node.default:not(:has(>.label-container[style*="fill:"])) :is(.nodeLabel,.nodeLabel *){color:var(--fg)!important;fill:var(--fg)!important}
+:is(.mermaid-diagram,pre.mermaid)>svg .flowchart-link{stroke:var(--muted)!important}
+:is(.mermaid-diagram,pre.mermaid)>svg .arrowMarkerPath{fill:var(--muted)!important;stroke:var(--muted)!important}
+:is(.mermaid-diagram,pre.mermaid)>svg .edgeLabel p{background-color:var(--sheet)!important;color:var(--fg)!important}
 /* Likewise a table: sideways scroll only, its whole height always (see .figure). */
 table{border-collapse:collapse;font-family:var(--f-label);font-size:.95rem;display:block;overflow-x:auto;overflow-y:hidden;height:max-content;max-width:100%}
 th,td{border-bottom:1px solid var(--line);padding:6px 12px 6px 0;text-align:left}
