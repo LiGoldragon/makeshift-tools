@@ -535,7 +535,7 @@
 
 (defn- signed [sign line] (if (str/blank? line) sign (str sign " " line)))
 
-(defn- region-render
+(defn- line-region-render
   "The lines of a run of ops as an in-place proposal's body."
   [ops]
   (loop [ops ops base-open nil copy-open nil out []]
@@ -562,6 +562,67 @@
                            (= sign :del) (signed "-" text)
                            :else (signed "+" text)))))
       out)))
+
+(defn- fence-spans
+  "The complete old and new fences in a region, retaining their own delimiters and bodies."
+  [ops membership]
+  (let [positions (reduce (fn [acc [p keys]]
+                            (reduce #(update %1 %2 (fnil conj []) p) acc keys))
+                          {} (map-indexed vector membership))]
+    (keep (fn [[id ps]]
+            (let [[side start] id
+                  lines (mapv (comp :text ops) ps)
+                  opening (first lines)
+                  marker (fence-open opening)
+                  body (subvec lines 1 (max 1 (dec (count lines))))]
+              (when (and (= start (side (ops (first ps))))
+                         marker (> (count lines) 2) (fence-closes? marker (peek lines))
+                         (some (complement str/blank?) body))
+                {:id id :side side :start (first ps) :end (peek ps)
+                 :open opening :close (peek lines) :body body
+                 :language (:language (book-check/markdown-fence opening))
+                 :info (str/trim (subs (str/triml opening) (count marker)))})))
+          positions)))
+
+(defn- overlapping-fences [spans]
+  (reduce (fn [groups {:keys [start end] :as span}]
+            (if-let [{last-end :end :as group} (peek groups)]
+              (if (<= start last-end)
+                (conj (pop groups) (-> group (update :end max end) (update :spans conj span)))
+                (conj groups {:start start :end end :spans [span]}))
+              [{:start start :end end :spans [span]}]))
+          [] (sort-by :start spans)))
+
+(defn- whole-fence-lines [{:keys [side open close body info]}]
+  ;; Give an unlabelled fence its existing text rendering in this generated source.
+  (let [sign (if (= side :b) "-" "+")]
+    (into [(if (str/blank? info) (str (str/trimr open) "text") open)]
+          (concat (map #(signed sign %) body) [close]))))
+
+(defn- region-render
+  "Project a changed sketch or changed opening info as two balanced, whole code blocks.
+  A shared line can align two authored fences; it does not turn either opener into code."
+  [ops base-fences copy-fences]
+  (let [membership (op-fences ops base-fences copy-fences)
+        pairs (filter (fn [{:keys [start end spans]}]
+                        (let [by-side (group-by :side spans)
+                              identifiers (set (map :id spans))]
+                          (and (seq (:b by-side)) (seq (:c by-side))
+                               (some #(not= :keep (:sign %)) (subvec ops start (inc end)))
+                               (every? (fn [p] (or (str/blank? (:text (ops p)))
+                                                   (some identifiers (membership p))))
+                                       (range start (inc end)))
+                               (or (some #(book-check/ethos-sketch? (:language %)) spans)
+                                   (not= (mapv :info (:b by-side)) (mapv :info (:c by-side)))))))
+                      (overlapping-fences (fence-spans ops membership)))]
+    (loop [p 0 changes (seq pairs) out []]
+      (if-let [{:keys [start end spans]} (first changes)]
+        (recur (inc end) (next changes)
+               (into out (concat (line-region-render (subvec ops p start))
+                                 (apply concat (interpose [""]
+                                                          (map whole-fence-lines
+                                                               (sort-by (juxt :side :start) spans)))))))
+        (into out (line-region-render (subvec ops p)))))))
 
 (defn- sign-like? [line]
   (or (= line "-") (= line "+") (str/starts-with? line "- ") (str/starts-with? line "+ ") (str/starts-with? line "  ")))
@@ -680,6 +741,8 @@
     {:entry entry
      :new? (= state :new)
      :ops ops
+     :base-fences base-fences
+     :copy-fences copy-fences
      :fences fences
      :blocks blocks
      :old-description (:description old)
@@ -732,7 +795,7 @@
   "The lines of one module's view: its heading, its description, and its body whole with
   every change standing in its place."
   [modules index m state next-number!]
-  (let [{:keys [entry ops blocks new? revised-new? uncompared? old-description new-description subtitle? old-fields new-fields new-front front-ops]} (modules m)
+  (let [{:keys [entry ops blocks base-fences copy-fences new? revised-new? uncompared? old-description new-description subtitle? old-fields new-fields new-front front-ops]} (modules m)
         whole-addition? (and new? (not revised-new?))
         move-at (index m)
         heading (str "## " (book-check/module-location-text entry) (cond revised-new? ", a revised new file" new? ", a new file"))
@@ -769,7 +832,7 @@
                                            front-heading)))
         emit-segment (fn [out segment]
                        (if (some #(not (str/blank? (:text %))) segment)
-                         (let [lines (region-render segment)]
+                         (let [lines (region-render segment base-fences copy-fences)]
                            (if whole-addition?
                              (into out lines)
                              (-> (with-blank-before out)

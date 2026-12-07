@@ -27,7 +27,7 @@
 <section class=\"proposal\"><header><span class=\"pnum\">1</span><h2>Flow title</h2></header>
 <section class=\"rulings\"><ol><li value=\"3\"><p>the title of a thread.</p><ol class=\"choices\" type=\"a\"><li>the address written short, then the flow's three words: <code id=\"choice-value\">" (escape value) "</code></li><li>other</li></ol></li></ol></section></section>
 <pre id=\"full-code\"><code class=\"language-ethos\">" (escape code) "</code></pre>
-<!-- A deliberate overflow stress case for the page's sideways code scrolling. -->
+<!-- A long token must wrap without changing the authored code. -->
 <pre id=\"overflow-code\"><code class=\"language-ethos\">" (escape overflow-code) "</code></pre>
 <div class=\"figure\" id=\"fig\"><svg viewBox=\"0 0 520 321\" width=\"520\" height=\"321\" style=\"display:block\"><rect width=\"520\" height=\"321\"/></svg></div>
 <table id=\"tbl\"><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td>" (apply str (repeat 40 "wide")) "</td><td>one</td></tr>" (apply str (repeat 30 "<tr><td>two</td><td>three</td></tr>")) "</tbody></table>
@@ -51,6 +51,8 @@
           availableWidth: document.body.clientWidth - parseFloat(body.paddingLeft) - parseFloat(body.paddingRight),
           scrolls: overflow.scrollWidth > overflow.clientWidth, overflowCode: overflow.querySelector('code').textContent, overflowWidth: overflow.getBoundingClientRect().width, code: pre.querySelector('code').textContent,
           codeWhitespace: getComputedStyle(pre.querySelector('code')).whiteSpace,
+          codeFont: getComputedStyle(pre.querySelector('code')).fontFamily,
+          codeTabSize: getComputedStyle(pre.querySelector('code')).tabSize,
           literal: document.querySelector('.textblock').textContent,
           literalHeadings: document.querySelector('.textblock').querySelectorAll('h1,h2,h3,h4,h5,h6').length,
           outsideHeadingDisplay: getComputedStyle(document.querySelector('#outside-heading')).display };
@@ -82,6 +84,8 @@
             {target "targetId"} (request "Target.createTarget" {"url" "about:blank"} nil)
             {session "sessionId"} (request "Target.attachToTarget" {"targetId" target "flatten" true} nil)]
         (request "Page.enable" {} session)
+        (request "Network.enable" {} session)
+        (request "Network.setBlockedURLs" {"urls" ["http://*" "https://*"]} session)
         (vec (for [width [320 375 390 768]]
                (do (request "Emulation.setDeviceMetricsOverride"
                             {"width" width "height" 900 "deviceScaleFactor" 1 "mobile" true} session)
@@ -118,10 +122,12 @@
             (is (every? #(== 1 (get % "lines")) (get m "tokens")) (w "no code token breaks across lines"))
             (is (< (Math/abs (- (get m "blockWidth") (get m "availableWidth"))) 1) (w "block spans full page content width"))
             (is (< (Math/abs (- (get m "overflowWidth") (get m "availableWidth"))) 1) (w "overflow block spans full page content width"))
-            (is (get m "scrolls") (w "wide code scrolls inside block"))
+            (is (not (get m "scrolls")) (w "wide Ethos code fits without horizontal scrolling"))
             (is (= overflow-code (get m "overflowCode")) (w "overflow token bytes preserved"))
             (is (= code (get m "code")) (w "code whitespace and bytes preserved"))
-            (is (= "pre" (get m "codeWhitespace")))
+            (is (= "break-spaces" (get m "codeWhitespace")) (w "Ethos wraps while retaining spaces"))
+            (is (= "4" (get m "codeTabSize")) (w "uses the book's authored tab width"))
+            (is (str/includes? (get m "codeFont") "Book Delimiters") (w "uses the book code font stack"))
             (is (= literal (get m "literal")) (w "literal fence bytes preserved"))
             (is (zero? (get m "literalHeadings")))
             (is (== 321 (get m "figSvg")) (w "figure drawn at its height"))

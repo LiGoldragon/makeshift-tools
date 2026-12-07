@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.14")
+(def version "0.1.19")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -568,9 +568,7 @@
     (let [text (-> (or text "") (str/replace #"(?:^|[ \t]+)#+[ \t]*$" "") str/trim)]
       [(str "h" (count marks)) text (str marks " " text)])))
 
-(defn- markdown-fence [line]
-  (when-let [[_ indent marker language] (re-matches #"^( {0,3})(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)]
-    {:indent (count indent) :marker marker :language language}))
+(def ^:private markdown-fence book-check/markdown-fence)
 
 (defn- markdown-fence-close? [{:keys [marker]} line]
   (boolean (re-matches (re-pattern (str "^ {0,3}" (first marker)
@@ -1057,7 +1055,7 @@
   replaced lines print once, with token marks on their syntax highlights."
   [lang lines]
   (let [items (cond-> (mapv code-sign lines)
-                (and *changed-ethos-is-fragment* (= lang "ethos sketch")) marked-sketch-items)
+                (and *changed-ethos-is-fragment* (book-check/ethos-sketch? lang)) marked-sketch-items)
         lang (if (= lang "") (or (guess-code-language (mapv second items)) "text") lang)
         kinds (set (map first (remove #(and (= :ctx (first %)) (blank? (second %))) items)))]
     (cond
@@ -1084,10 +1082,8 @@
 
 ;; Markdown is never shown in a code block: a fence labelled markdown or md, and
 ;; the markdown fence a module view of a .md module is written in, render as text.
-(def fence-languages
-  (cheshire.core/parse-string (slurp (str (fs/path script-dir "book-fence-languages.json")))))
-(def markdown-languages (set (fence-languages "markdown")))
-(def text-languages (set (fence-languages "text")))
+(def markdown-languages (set (book-check/fence-languages "markdown")))
+(def text-languages (set (book-check/fence-languages "text")))
 
 (declare body-html)
 

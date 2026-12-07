@@ -43,11 +43,108 @@
      Code: a full-width row outside choices and indented columns, <pre><code class="language-ethos|language-datom|language-rust|language-clojure|language-bash">.
      Colour is the sign of a change and lives in the margin: <div class="add">/<div class="del"> and <tr class="row-add|row-del"> carry a green or red edge, their text in the page's colour.
      Code is highlighted at build time (tree-sitter, classes ts-*): <pre class="code-add|code-del"> is a fence wholly added or removed, one margin;
-     <pre class="code-diff"> holds <span class="ln ln-add|ln-del"> lines, each signed in its gutter. Code never wraps midline; a line wider than the block
-     scrolls inside it (56 characters at 360 px, 61 at 390 px, 85 at desktop width), a shade at the edge where code is hidden. -->
+     <pre class="code-diff"> holds <span class="ln ln-add|ln-del"> lines, each signed in its gutter. Ethos, Datom and Rust
+     soft-wrap in the reading column, keeping authored whitespace and selectable text. Other fences can scroll inside their panels. -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=JetBrains+Mono:wght@400;600&display=swap">
 <style>
+/* Book Delimiters is a renamed six-code-point subset of STIX Two Math v2.13.
+   Source TTF SHA-256: 2e0331951fd61efb60e4247db7e1b6b7f516f224987d6290c1d45437809a0977
+   WOFF2 SHA-256: 0591365e9ddb2c63eda755924f206144e02c813e199076d3cd153ff3473915bc
+
+Copyright 2001-2021 The STIX Fonts Project Authors (https://github.com/stipub/stixfonts)
+
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components
+as distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to
+a new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to remain
+under this license does not apply to any document created using the
+Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+*/
+@font-face{
+  font-family:"Book Delimiters";
+  src:url("data:font/woff2;base64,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") format("woff2");
+  font-style:normal;font-weight:100 900;
+  unicode-range:U+27EC-27ED,U+2983-2986;
+}
 /* Layout: one reading column; each proposal is a sheet with its file chip on top, its change shown as stacked diff panels. */
 :root{
   --bg:#f6f7f4;--sheet:#ffffff;--fg:#1d2420;--muted:#66726b;--line:#dde2dc;--chip:#e9ede7;
@@ -61,7 +158,7 @@
   --hl-add:rgba(47,138,70,.16);--hl-del:rgba(194,55,43,.15);
   --f-prose:"Literata",Georgia,"Times New Roman",serif;
   --f-label:"IBM Plex Sans Condensed","Arial Narrow",system-ui,sans-serif;
-  --f-code:"JetBrains Mono",ui-monospace,"DejaVu Sans Mono",monospace;
+  --f-code:"Book Delimiters","JetBrains Mono",ui-monospace,"DejaVu Sans Mono",monospace;
   --add-edge:var(--add-proposed-edge);--del-edge:var(--del-proposed-edge);
   --rail:transparent;--rail-width:0px;
 }
@@ -181,6 +278,8 @@ th{color:var(--muted);font-weight:600;letter-spacing:.03em}
 .diff .add{border-left-color:var(--add-edge)}
 .diff .moved{color:var(--moved-fg);background:var(--moved-bg);padding:6px 10px 6px 12px;border-radius:6px;min-width:0}
 .diff .moved>*{overflow-wrap:anywhere}
+/* Let cells break at word boundaries even inside inline diffs and code. */
+table :is(th,td),:is(body,.diff,.move) table :is(th,td) :is(code,del,ins){overflow-wrap:normal;word-break:normal}
 .diff .moved :is(h3,h4,h5,h6){margin:0;color:inherit}
 .diff .del{border-left-color:var(--del-edge)}
 /* A figure's colours are the page's: the builder writes its ink as --fg and its fills as --chip, so it follows the theme.
@@ -263,23 +362,19 @@ th{color:var(--muted);font-weight:600;letter-spacing:.03em}
 .choices>li{counter-increment:choice;display:block;position:relative;padding-inline-start:calc(1.8rem + 8px);min-width:0;margin:0}
 .choices>li::before{content:counter(choice);position:absolute;left:0;top:0;width:1.8rem;font-family:var(--f-label);font-weight:600;text-align:center;border:1.5px solid var(--accent);color:var(--accent);border-radius:6px;line-height:1.5}
 
-/* Code: never wraps; wide lines scroll inside their block, and a shade at the edge shows there is more:
-   the covers move with the code (local), the shades stay at the box's edges (scroll), so a shade shows only where code is hidden. */
-pre:has(>code[class*="language-"]){--scroll-shade:color-mix(in srgb,var(--fg) 45%,transparent);
-  background:linear-gradient(to right,var(--hl-bg) 40%,transparent) left/28px 100% no-repeat local,
-    linear-gradient(to left,var(--hl-bg) 40%,transparent) right/28px 100% no-repeat local,
-    radial-gradient(farthest-side at 0 50%,var(--scroll-shade),transparent) left/12px 100% no-repeat scroll,
-    radial-gradient(farthest-side at 100% 50%,var(--scroll-shade),transparent) right/12px 100% no-repeat scroll,
-    var(--hl-bg);padding:12px 14px;border-radius:6px;overflow-x:auto;overflow-y:hidden;height:max-content;max-width:100%;min-width:0;margin:0}
 pre>code[class*="language-"]{background:none;padding:0;white-space:pre;font-family:var(--f-code);font-size:.82rem;line-height:1.5;display:block;tab-size:4;position:relative;isolation:isolate;min-width:max-content}
-pre>code[class*="language-"],pre>code[class*="language-"] *{white-space:pre!important}
+/* Wrap these languages without changing the authored indentation or line breaks. */
+pre:has(>code:is(.language-ethos,.language-datom,.language-rust)){background:var(--hl-bg);box-sizing:border-box;overflow:visible}
+pre>code:is(.language-ethos,.language-datom,.language-rust){white-space:break-spaces;overflow-wrap:anywhere;word-break:normal;min-width:0}
+pre>code:is(.language-ethos,.language-datom,.language-rust) :where(*){white-space:inherit;overflow-wrap:inherit;word-break:inherit}
 @media (max-width:540px){
   body{font-size:16px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
   :is(.diff,.module>header,.rulings,.rulings>ol,.choices){grid-template-columns:minmax(0,1fr)}
   .proposal>header{grid-template-columns:auto minmax(0,1fr)}
   .ctx{grid-template-columns:1.6rem minmax(0,1fr)}
   .target>code{box-sizing:border-box;min-width:0}
-  table{overflow-wrap:normal}
+  table :is(th,td){padding-inline-end:6px}
+  table tr>:last-child{padding-inline-end:0}
   pre{box-sizing:border-box}
   pre.source-fallback{max-width:100%;height:max-content;overflow-x:auto}
   pre>code[class*="language-"]{font-size:12px}

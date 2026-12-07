@@ -15,6 +15,15 @@
 (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-mermaid.clj")))
 (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-chart-style.clj")))
 
+(def fence-languages
+  (json/parse-string (slurp (str (fs/path (fs/parent (fs/absolutize *file*)) "book-fence-languages.json")))))
+
+(def ethos-sketch? (set (fence-languages "ethos-sketch")))
+
+(defn markdown-fence [line]
+  (when-let [[_ indent marker language] (re-matches #"^( {0,3})(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)]
+    {:indent (count indent) :marker marker :language language}))
+
 (defn presentation-name? [text]
   (boolean (and (string? text) (re-matches #"[A-Z][A-Za-z0-9]*\.[0-9]+" text))))
 
@@ -1072,7 +1081,7 @@
       (if (= i n)
         errors
         (let [line (lines i)
-              [_ fence language] (re-matches #"^ {0,3}(`{3,}|~{3,})[ \t]*([^ \t`~]*(?: sketch)?)(?:[ \t]+.*)?" line)
+              {fence :marker language :language} (markdown-fence line)
               figure (data-figure-line line)]
           (cond
             fence

@@ -189,6 +189,33 @@
     (is (not (re-find #"(?m)^[+-] " html)) "no sign is shown")
     (is (= 1 (count (re-seq #"<article class=\"module diff\">" html))) "one sheet")))
 
+(deftest a-changed-fence-keeps-each-complete-body-with-its-own-language
+  (let [path "vision/fence-pairing/0.md"
+        opening-body "Types\n[ Seed.Unit ]"
+        old-sketch "Types\n[ Seed.Unit\n  Before.Unit ]"
+        new-sketch "Types\n[ Seed.Unit\n  After.Unit ]"
+        later "fn later() {}"
+        module (fn [info sketch closer tail]
+                 (str "## Opening info\n\n```" info "\n" opening-body "\n```\n\n"
+                      "## Sketch\n\n```ethos sketch\n" sketch "\n" closer "\n"
+                      tail "\n## After the fences\n"))
+        root (make-root {"psyche-belief" {path (module "ethos" old-sketch "```" "")}})
+        directory (str (fs/path root "proposal"))]
+    (try
+      (book-proposal/copy! directory ["vision:fence-pairing:0"] {:title "Test.1" :creator "Sonnet"} root)
+      ;; The old sketch's three-backtick closer can align with the later Rust
+      ;; closer, not the new sketch's four-backtick closer.
+      (write-text (copy-file directory "psyche-belief" path)
+                  (module "ethos sketch" new-sketch "````" (str "\n```rust\n" later "\n```\n")))
+      (let [html (binding [book-build/*highlight* false] (built directory root))
+            blocks (mapv #(subvec % 1)
+                         (re-seq #"(?s)<pre class=\"code-(add|del)\"><code class=\"language-([^\"]+)\">(.*?)</code></pre>" html))]
+        (is (= [["del" "ethos" opening-body] ["add" "ethos" opening-body]
+                ["del" "ethos" old-sketch] ["add" "ethos" new-sketch] ["add" "rust" later]]
+               blocks))
+        (is (str/includes? html "<h3>After the fences</h3>") "the later fence did not absorb the heading"))
+      (finally (fs/delete-tree root)))))
+
 (deftest front-matter-fields-change-as-prose-beside-an-unchanged-yaml-fence
   (let [path "vision/metadata/0.md"
         before (str "dependencies: [vision:keep:0, vision:old:0]\n"
