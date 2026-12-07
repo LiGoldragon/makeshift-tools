@@ -128,8 +128,11 @@
 (deftest shorter-fence-does-not-close-code
   (is (= "unclosed-code-fence" (:reason (last (check (str good "````rust\n```\n")))))))
 
-(deftest quotes-refuse-outside-code
-  (is (= "quote-block-in-book" (:reason (first (check (str good "> his words\n"))))))
+(deftest quotes-advise-outside-code
+  (let [source (str good "\n## Questions\n\n> his words\n")]
+    (is (= [] (check source)))
+    (is (= [{:line 7 :reason "quote-block-in-book" :severity :advisory}]
+           (book-check/check-findings source))))
   (is (= [] (check (str good "```rust\n> code\n```\n")))))
 
 (deftest executable-succeeds-only-for-valid-source
@@ -142,6 +145,21 @@
         (is (= 0 (:exit r))) (is (= "" (:err r)))
         (is (true? (get (cheshire.core/parse-string (:out r)) "checked")))
         (is (= good (slurp file))))
+      (spit file "---\ntype: Plain\n---\n> A quotation.\n")
+      (let [{:keys [exit out err]} (run file)
+            result (cheshire.core/parse-string out true)]
+        (is (zero? exit))
+        (is (= "" err))
+        (is (true? (:checked result)))
+        (is (= [{:line 4 :reason "quote-block-in-book" :severity "advisory"}]
+               (:advisories result))))
+      (spit file "---\ntype: Plain\n---\n> A quotation.\n```rust\n")
+      (let [{:keys [exit out err]} (run file)
+            result (cheshire.core/parse-string (first (str/split-lines err)) true)]
+        (is (= 1 exit))
+        (is (= "" out))
+        (is (= [{:line 5 :reason "unclosed-code-fence"}] (:errors result)))
+        (is (= ["quote-block-in-book"] (mapv :reason (:advisories result)))))
       (spit file "## Proposal 1: a › b.md\nFile: b.md\n+ Added.\n")
       (let [r (run file)] (is (= 1 (:exit r))) (is (= "" (:out r))))
       (let [r (run file file)] (is (= 2 (:exit r))) (is (= "" (:out r))))
@@ -160,7 +178,7 @@
     (is (= [] (check (str/replace source "\n" "\r\n"))))))
 
 (deftest unsupported-structural-rows-are-not-made-plain
-  (doseq [row ["~~Removed row.~~" "  ~~" "━━━━━━"]]
+  (doseq [row ["~~Unpaired prose" "  ~~" "━━━━━━"]]
     (is (= [{:line 5 :reason "unsupported-legacy-structural-row"}]
            (check (str plain-header "# Notes\n" row "\n")))
         row)
@@ -168,7 +186,6 @@
 
 (deftest plain-keeps-non-proposal-lint
   (doseq [[body reason] [["~~~text\nLiteral without a close.\n" "unclosed-code-fence"]
-                         ["> A block quote.\n" "quote-block-in-book"]
                          ["~~~text\n## Prose presented as code\n~~~\n" "markdown-in-code-block"]
                          ["::: comment\nUnclosed author note.\n" "unclosed-comment-container"]
                          ["![](https://example.invalid/chart.svg)\n" "data-figure-sibling-svg-required"]]]
@@ -205,15 +222,35 @@
                     "```yaml\n---\ntype: Plain\nmodule: bogus\n---\n```\n")]
     (is (= [] (check source {:read-module throwing :dependency-names throwing})))
     (is (= [] (check (str/replace source "\n" "\r\n")))))
-  (doseq [[body reason] [["~~Removed row.~~\n" "unsupported-legacy-structural-row"]
-                         ["━━━━━━\n" "unsupported-legacy-structural-row"]
-                         ["> A block quote.\n" "quote-block-in-book"]
+  (doseq [[body reason] [["━━━━━━\n" "unsupported-legacy-structural-row"]
                          ["~~~text\nNo closing fence.\n" "unclosed-code-fence"]
                          ["~~~text\n## Markdown as code\n~~~\n" "markdown-in-code-block"]
                          ["::: comment\nUnclosed author note.\n" "unclosed-comment-container"]
                          ["![](https://example.invalid/chart.svg)\n" "data-figure-sibling-svg-required"]]]
     (is (= [{:line 6 :reason reason}]
            (check (str new-module-header "\n" body) {:source-path (fs/path root "page.md")})) body)))
+
+(deftest declared-markdown-renders-a-leading-strike
+  (let [dir (fs/create-temp-dir {:prefix "book-leading-strike-"})
+        input (str (fs/path dir "proposal.md"))
+        artifact (str (fs/path dir "proposal.html"))
+        builder (str (fs/path root "book-build.clj"))]
+    (try
+      (doseq [header [plain-header new-module-header]]
+        (spit input (str header "# A proposal page\n\n~~An entire struck paragraph.~~\n\n"
+                         "~~A struck part.~~ Standing prose.\n"))
+        (let [checked (sh "bb" program input)
+              built (sh "bb" builder input artifact)]
+          (is (= 0 (:exit checked)))
+          (is (= 0 (:exit built)))
+          (is (str/includes? (slurp artifact) "<p><s>An entire struck paragraph.</s></p>"))
+          (is (str/includes? (slurp artifact) "<p><s>A struck part.</s> Standing prose.</p>")))
+        (let [quote-source (str header "> A quotation.\n")]
+          (is (= [] (check quote-source)))
+          (is (= [{:line (count (str/split-lines quote-source))
+                   :reason "quote-block-in-book" :severity :advisory}]
+                 (book-check/check-findings quote-source)))))
+      (finally (fs/delete-tree dir)))))
 
 (deftest new-module-requires-one-typed-module-identity-in-its-front-matter
   (doseq [[fields line reason]

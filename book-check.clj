@@ -1068,11 +1068,15 @@
        (not-any? #(re-find #"^- \S" %) lines)
        (some #(re-find #"^#{1,6} \S" %) lines)))
 
+(def inline-strike-re #"(?<![~\\])~~(?=\S)(.+?)(?<=\S)~~(?!~)")
+
 (defn- legacy-structural-row? [line]
   (or (re-find #"^ {0,3}━{3,}" line)
       (and (re-find #"^ {0,3}~~(?!~)" line)
-           ;; A paired strike span followed by prose is inline, not a removed row.
-           (not (re-find #"^ {0,3}~~\S(?:(?!~~).)*?~~[ \t]*\S" line)))))
+           (not (.lookingAt (re-matcher inline-strike-re (str/triml line)))))))
+
+(defn- page-style-finding [line reason]
+  {:line line :reason reason :severity :advisory})
 
 (defn- check-markdown-page [lines start source-path]
   (let [n (count lines)
@@ -1102,7 +1106,7 @@
             (recur (inc i) (conj errors (fault i "unsupported-legacy-structural-row")))
 
             (re-find #"^ {0,3}>" line)
-            (recur (inc i) (conj errors (fault i "quote-block-in-book")))
+            (recur (inc i) (conj errors (page-style-finding (inc i) "quote-block-in-book")))
 
             (and figure (not (:sign figure)))
             (recur (inc i)
@@ -1120,6 +1124,7 @@
          module-cache (atom {})
          dependency-registry (delay (dependency-names))
          err! (fn [line reason] (swap! st update :errors conj {:line line :reason reason}))
+         style! (fn [line reason] (swap! st update :errors conj (page-style-finding line reason)))
          check-data-figure! (fn [number figure]
                               (try (read-data-figure source-path figure)
                                    (catch clojure.lang.ExceptionInfo e
@@ -1475,7 +1480,7 @@
                  (swap! st assoc-in [:questions :fence]
                         {:char (subs opener 0 1) :size (count opener)}))
                (data-figure-line line) (err! number "data-figure-in-questions")
-               (re-find #"^ {0,3}>" line) (err! number "quote-block-in-book")))
+               (re-find #"^ {0,3}>" line) (style! number "quote-block-in-book")))
 
            container
            (cond
@@ -1752,7 +1757,7 @@
                          (= "Account" (:kind @st)) nil
 
                          :else (err! number "text-outside-proposal-without-module")))
-                     (when (re-find #"^ {0,3}>" line) (err! number "quote-block-in-book"))
+                     (when (re-find #"^ {0,3}>" line) (style! number "quote-block-in-book"))
                      (when (and (section) (str/starts-with? line "**Comment**"))
                        (err! number "comment-container-required"))
                      (body! line number)))))))))
@@ -1766,13 +1771,17 @@
      (when-let [f (:fence @st)] (err! (:line f) "unclosed-code-fence"))
      (vec (sort-by :line (:errors @st)))))
 
-(defn check-book
-  "Source text -> vector of {:line n :reason ...}. Explicit Plain and NewModule
+(defn- advisory? [finding]
+  (= :advisory (:severity finding)))
+
+(defn check-findings
+  "Source text -> findings with :line and :reason; page style is :severity :advisory.
+  Explicit Plain and NewModule
   check their Markdown body; ModuleEdit checks its body as a structured proposal,
   retaining source line numbers. Undeclared sources retain the structured checks.
   Options :read-module and :dependency-names supply legacy repository readers;
   :source-path locates SVG data figures."
-  ([source] (check-book source {}))
+  ([source] (check-findings source {}))
   ([source opts]
    (let [lines (source-lines source)
          {:keys [type body-start error]} (declared-page-controls lines)]
@@ -1782,6 +1791,12 @@
        (= "ModuleEdit" type) (check-structured-book
                               (into (vec (repeat body-start "")) (subvec lines body-start)) opts)
        :else (check-structured-book lines opts)))))
+
+(defn check-book
+  "Blocking source findings for authoring and verification. Use check-findings
+  when reporting both these and nonblocking advisories."
+  ([source] (check-book source {}))
+  ([source opts] (filterv (complement advisory?) (check-findings source opts))))
 
 (defn- change-block-end
   "The end offset of a change div, code line or table row, including nested spans."
@@ -2022,6 +2037,21 @@
            [(assoc (ex-data error) :reason (ex-message error))]
            (throw error)))))
 
+(defn- report-validation! [source artifact findings]
+  (let [{advisories true errors false} (group-by advisory? findings)]
+    (if (seq errors)
+      (let [refusal (json/generate-string {:errors errors})]
+        (binding [*out* *err*]
+          (println (if (seq advisories)
+                     (json/generate-string {:errors errors :advisories advisories})
+                     refusal)))
+        (notify-refusal! "book-check" source refusal)
+        1)
+      (do (println (json/generate-string (cond-> {:checked true :source source}
+                                          artifact (assoc :artifact artifact)
+                                          (seq advisories) (assoc :advisories advisories))))
+          0))))
+
 (defn main [args]
   (let [[positional options] (split-with #(not (str/starts-with? % "--")) args)
         pairs (partition-all 2 options)
@@ -2055,39 +2085,26 @@
       ;; A proposal directory is checked by its manifest and copies, in book-proposal.
       directory?
       (do (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-proposal.clj")))
-          (let [structural ((resolve 'book-proposal/check-directory) (first args) @(resolve 'book-proposal/repository-root))
-                ;; the directory the checker passes is one the builder reads: all but the figures' presence
-                faults (if (seq structural)
-                         structural
-                         (do (builder!)
-                             (check-with-chart-style style-path
-                               #((resolve 'book-build/directory-page-faults) source artifact
-                                 ((resolve 'book-proposal/prior-options) options) %))))]
-            (if (seq faults)
-              (let [refusal (json/generate-string {:errors faults})]
-                (binding [*out* *err*] (println refusal))
-                (notify-refusal! "book-check" (first args) refusal)
-                1)
-              (do (println (json/generate-string (cond-> {:checked true :source source}
-                                                 artifact (assoc :artifact artifact)))) 0))))
+          (let [findings ((resolve 'book-proposal/check-directory) source @(resolve 'book-proposal/repository-root))
+                ;; Advisory findings do not skip the remaining validation.
+                page-findings (when (every? advisory? findings)
+                                (builder!)
+                                (check-with-chart-style style-path
+                                  #((resolve 'book-build/directory-page-faults) source artifact
+                                    ((resolve 'book-proposal/prior-options) options) %)))]
+            (report-validation! source artifact (concat findings page-findings))))
       :else
-      (let [source (try (slurp (first args)) (catch Exception _ nil))]
-        (if (nil? source)
+      (let [text (try (slurp source) (catch Exception _ nil))]
+        (if (nil? text)
           (do (binding [*out* *err*]
                 (println (json/generate-string {:errors [{:reason "source-unreadable"}]})))
               2)
-          (let [structural (check-book source {:source-path (first args)})
-                errors (if (and (empty? structural) (re-find #"(?i)\bmermaid\b" source))
-                         (do (builder!)
-                             (check-with-chart-style style-path
-                               #((resolve 'book-build/file-chart-faults) source (first args) %)))
-                         structural)]
-            (if (seq errors)
-              (let [refusal (json/generate-string {:errors errors})]
-                (binding [*out* *err*] (println refusal))
-                (notify-refusal! "book-check" (first args) refusal)
-                1)
-              (do (println (json/generate-string {:checked true :source (first args)})) 0))))))))
+          (let [findings (check-findings text {:source-path source})
+                chart-findings (when (and (every? advisory? findings) (re-find #"(?i)\bmermaid\b" text))
+                                 (builder!)
+                                 (check-with-chart-style style-path
+                                   #((resolve 'book-build/file-chart-faults) text source %)))]
+            (report-validation! source nil (concat findings chart-findings))))))))
 
 (when (and (= *file* (System/getProperty "babashka.file")) (nil? (System/getProperty "book-check.nested")))
   (let [exit-code (main *command-line-args*)]

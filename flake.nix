@@ -76,7 +76,7 @@
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
-          version = "0.1.23";
+          version = "0.1.25";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH

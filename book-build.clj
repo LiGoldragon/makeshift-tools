@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.19")
+(def version "0.1.21")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -82,8 +82,6 @@
 
 (def ^:private inline-moved-mark-re #"\[\[moved to: ([^\[\]]+)\]\]")
 
-(def ^:private inline-strike-re #"(?<![~\\])~~(?=\S)(.+?)(?<=\S)~~(?!~)")
-
 (defn inline
   "Escape text; render proposal marks, `code`, links, **bold** and ~~strike~~. Proposal
   marks are [+added+], [-removed-], and [~moved from <module>: text~]; a
@@ -104,7 +102,7 @@
                             "<a href=\"#" (module-anchor location) "\">" location "</a></span>")))
         (str/replace #"\*\*(?=\S)(.+?)(?<=\S)\*\*" "<strong>$1</strong>")
         (str/replace #"(?<!\*)\*(?=\S)([^*]+?)(?<=\S)\*(?!\*)" "<em>$1</em>")
-        (str/replace inline-strike-re "<s>$1</s>")
+        (str/replace book-check/inline-strike-re "<s>$1</s>")
         (str/replace #"\[~moved from ([^:\]]+):\s*(.+?)~\]"
                      "<span class=\"moved\"><span class=\"moved-origin\">from $1:</span> $2</span>")
         (str/replace #"\[-(.+?)-\]" "<del>$1</del>")
@@ -644,7 +642,7 @@
   [s]
   (vec (re-seq token-re s)))
 
-(def ^:private prose-token-re (re-pattern (str inline-strike-re "|" token-re)))
+(def ^:private prose-token-re (re-pattern (str book-check/inline-strike-re "|" token-re)))
 
 (defn- prose-tokens [s]
   ;; Keep both delimiters in the same word-diff chunk; code diff still uses tokens.
