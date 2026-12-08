@@ -209,9 +209,10 @@
                   (module "ethos sketch" new-sketch "````" (str "\n```rust\n" later "\n```\n")))
       (let [html (binding [book-build/*highlight* false] (built directory root))
             blocks (mapv #(subvec % 1)
-                         (re-seq #"(?s)<pre class=\"code-(add|del)\"><code class=\"language-([^\"]+)\">(.*?)</code></pre>" html))]
-        (is (= [["del" "ethos" opening-body] ["add" "ethos" opening-body]
-                ["del" "ethos" old-sketch] ["add" "ethos" new-sketch] ["add" "rust" later]]
+                         (re-seq #"(?s)<pre class=\"code-(add|del)\"><code class=\"language-([^\"]+)\"(?: data-fence-language=\"([^\"]+)\")?>(.*?)</code></pre>" html))]
+        (is (= [["del" "ethos" nil opening-body] ["add" "ethos" "ethos sketch" opening-body]
+                ["del" "ethos" "ethos sketch" old-sketch] ["add" "ethos" "ethos sketch" new-sketch]
+                ["add" "rust" nil later]]
                blocks))
         (is (str/includes? html "<h3>After the fences</h3>") "the later fence did not absorb the heading"))
       (finally (fs/delete-tree root)))))

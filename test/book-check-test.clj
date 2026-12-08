@@ -167,6 +167,36 @@
 
 (def plain-header "---\ntype: Plain\n---\n")
 
+(deftest plain-emphasis-advisories-follow-markdown-context
+  (let [source (str plain-header
+                    "# **Title\n\n"
+                    "A trailing *marker is open and also **this.\n\n"
+                    "Escaped \\*\\* markers; `*code **here` and ``literal `* and **``.\n\n"
+                    "**bold *nested***; *italic **nested***; ***both***; word_name; 2 * 3.\n"
+                    "A *split\nline pair* works.\n\n"
+                    "* Item\n***\n\n"
+                    "````text\n**literal\n```\n**still literal\n````\n\n"
+                    "<!-- **private -->\n"
+                    "::: comment\n**private\n:::\n"
+                    "[a link](https://example.org/**no-lint) and *fine*.\n\n"
+                    "| cell** | *next cell |\n| --- | --- |\n")
+        findings (book-check/check-findings source)
+        observed (mapv (juxt :line :column :marker) findings)]
+    (is (= [[4 3 "**"] [6 12 "*"] [6 37 "**"] [29 7 "**"] [29 12 "*"]] observed))
+    (is (every? #(= [:advisory "unpaired-emphasis"] ((juxt :severity :reason) %)) findings))
+    (is (empty? (check source)) "`check-book` returns blockers only")))
+
+(deftest module-edit-emphasis-advises-for-markdown-prose-not-code
+  (let [source (str "---\ntype: ModuleEdit\n---\n\n"
+                    "### Proposal 1: a › b.md\n\n"
+                    "+ A **split\n+ match** over lines.\n\n"
+                    "+ Another *open.\n\n"
+                    "+ ```text\n+ **literal\n+ ```\n")
+        findings (book-check/check-findings source)]
+    (is (= [{:line 10 :column 11 :reason "unpaired-emphasis" :severity :advisory :marker "*"}]
+           findings))
+    (is (empty? (check source)))))
+
 (deftest explicit-plain-checks-markdown-without-proposal-structure
   (let [source (str "---\ndescription: Notes for the book.\ntype: \"Plain\" # declared\n---\n"
                     "# Notes\n\nA normal paragraph with `~~` and `━━━`, and ~~some words~~ in a sentence.\n"

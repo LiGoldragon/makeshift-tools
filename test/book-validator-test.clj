@@ -71,5 +71,10 @@
    (is (clojure.string/includes? html "ts-type"))
    (is (clojure.string/includes? html "Outcome") "the sketch text is shown, not refused"))
   (binding [book-build/*ethos-check* (fn [_] nil)]
-   (is (= (book-build/code-html "ethos" ["Traits [ A.[ b ] ]"]) (book-build/code-html "ethos sketch" ["Traits [ A.[ b ] ]"]))))))
+   (let [full (book-build/code-html "ethos" ["Traits [ A.[ b ] ]"])
+         sketch (book-build/code-html "ethos sketch" ["Traits [ A.[ b ] ]"])
+         marked (book-build/signed-code-html "ethos sketch" ["- A" "+ B"])]
+     (is (clojure.string/includes? sketch "data-fence-language=\"ethos sketch\""))
+     (is (clojure.string/includes? marked "data-fence-language=\"ethos sketch\""))
+     (is (= full (clojure.string/replace sketch " data-fence-language=\"ethos sketch\"" "")))))))
 (let [{:keys [fail error]} (run-tests 'book-validator-test)] (System/exit (if (zero? (+ fail error)) 0 1)))

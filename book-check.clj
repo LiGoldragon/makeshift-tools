@@ -1078,6 +1078,135 @@
 (defn- page-style-finding [line reason]
   {:line line :reason reason :severity :advisory})
 
+(def ^:private inline-control-re
+  #"(?s)`+|\\[\p{Punct}\p{P}]|<!--.*?-->|\]\((?:<[^>\n]*>|[^\s()]*)\)|\*+|_+")
+
+(defn- markdown-space? [c]
+  (or (nil? c) (Character/isWhitespace c) (Character/isSpaceChar c)))
+
+(defn- markdown-punct? [c]
+  (and c (boolean (re-matches #"[\p{Punct}\p{P}]" (str c)))))
+
+(defn- emphasis-delimiters [text]
+  (let [matcher (re-matcher inline-control-re text)
+        n (count text)]
+    (loop [i 0 items []]
+      (if-not (and (< i n) (.find matcher i))
+        items
+        (let [at (.start matcher)
+              end (.end matcher)
+              token (.group matcher)
+              mark (first token)
+              width (count token)]
+          (case mark
+            \` ;; Inside a code span, backslashes are data, not escapes.
+            (let [closing (re-matcher #"`+" text)
+                  stop (loop [start end]
+                         (when (and (< start n) (.find closing start))
+                           (if (= width (- (.end closing) (.start closing)))
+                             (.end closing)
+                             (recur (.end closing)))))]
+              (recur (or stop end) items))
+
+            (\* \_)
+            (let [before (when (pos? at) (nth text (dec at)))
+                  after (get text end)
+                  left (and (not (markdown-space? after))
+                            (or (not (markdown-punct? after)) (markdown-space? before) (markdown-punct? before)))
+                  right (and (not (markdown-space? before))
+                             (or (not (markdown-punct? before)) (markdown-space? after) (markdown-punct? after)))
+                  star? (= mark \*)]
+              (recur end (conj items {:offset at :mark mark :size width :original-size width
+                                      :open? (and left (or star? (not right) (markdown-punct? before)))
+                                      :close? (and right (or star? (not left) (markdown-punct? after)))})))
+
+            (recur end items)))))))
+
+(defn- emphasis-pair? [opener closer]
+  (let [a (:original-size opener) b (:original-size closer)]
+    (and (= (:mark opener) (:mark closer))
+         (not (and (or (:close? opener) (:open? closer))
+                   (zero? (mod (+ a b) 3))
+                   (or (pos? (mod a 3)) (pos? (mod b 3))))))))
+
+(defn- unpaired-emphasis [text]
+  (loop [[item & more] (emphasis-delimiters text) open [] leftover []]
+    (if-not item
+      (sort-by :offset (into leftover open))
+      (if-let [i (when (:close? item)
+                   (last (keep-indexed (fn [i opener] (when (emphasis-pair? opener item) i)) open)))]
+        (let [opener (open i)
+              take (if (and (>= (:size item) 2) (>= (:size opener) 2)) 2 1)
+              reopened (cond-> (subvec open 0 i)
+                         (> (:size opener) take) (conj (update opener :size - take)))
+              leftover (into leftover (subvec open (inc i)))]
+          (recur (if (> (:size item) take)
+                   (cons (-> item (update :offset + take) (update :size - take)) more)
+                   more) reopened leftover))
+        (cond (:open? item) (recur more (conj open item) leftover)
+              (:close? item) (recur more open (conj leftover item))
+              :else (recur more open leftover))))))
+
+(def ^:private emphasis-block-start-re #"^ {0,3}(?:#{1,6}[ \t]+|[-+*][ \t]+|[0-9]+\.[ \t]+|>[ \t]*)")
+
+(defn- emphasis-segment-findings [lines first-line first-column]
+  (let [text (str/join "\n" lines)]
+    (mapv (fn [{:keys [offset size mark]}]
+            (let [before (subs text 0 offset)
+                  newlines (count (filter #{\newline} before))
+                  line-start (inc (.lastIndexOf before "\n"))]
+              (assoc (page-style-finding (+ first-line newlines) "unpaired-emphasis")
+                     :column (+ 1 (- offset line-start) (if (zero? newlines) first-column 0))
+                     :marker (apply str (repeat size mark)))))
+          (unpaired-emphasis text))))
+
+(defn- markdown-emphasis-findings
+  "A Markdown advisory pass, separate from controls and artifact validation."
+  [lines start]
+  (let [n (count lines)
+        comment? #(str/starts-with? (str/triml %) "<!--")
+        container? #(boolean (re-matches #"::: comment(?:\s+.*)?" %))
+        literal? #(or (re-matches #"^ {0,3}(?:(?:\*\s*){3,}|(?:_\s*){3,}|(?:-\s*){3,})$" %)
+                      (re-find #"^(?: {4}|\t)" %) (data-figure-line %))
+        break? (fn [i]
+                 (let [line (lines i)]
+                   (or (str/blank? line) (markdown-fence line) (comment? line) (container? line)
+                       (re-find emphasis-block-start-re line) (markdown-table-at? lines i) (literal? line))))]
+    (loop [i start out []]
+      (if (>= i n)
+        out
+        (let [line (lines i)
+              {:keys [marker]} (markdown-fence line)
+              prefix (re-find emphasis-block-start-re line)]
+          (cond
+            marker (if-let [end (fence-close-index lines i n (subs marker 0 1) (count marker))]
+                     (recur (inc end) out)
+                     out)
+            (comment? line) (recur (if-let [end (first (filter #(str/includes? (lines %) "-->") (range i n)))] (inc end) n) out)
+            (container? line) (recur (if-let [end (first (filter #(= ":::" (str/trimr (lines %))) (range (inc i) n)))] (inc end) n) out)
+            (markdown-table-at? lines i)
+            (let [end (markdown-table-end lines i)
+                  findings (for [j (remove #{(inc i)} (range i end))
+                                 :let [m (re-matcher #"(?:\\\||`[^`]*`|[^|])+" (lines j))]
+                                 finding (loop [acc []]
+                                           (if (.find m)
+                                             (recur (into acc (emphasis-segment-findings [(.group m)] (inc j) (.start m))))
+                                             acc))]
+                             finding)]
+              (recur end (into out findings)))
+            (literal? line) (recur (inc i) out)
+            prefix
+            (let [end (if (re-find #"^ {0,3}(?:[-+*]|\d+\.)[ \t]" prefix)
+                        (or (first (filter break? (range (inc i) n))) n)
+                        (inc i))]
+              (recur end (into out (emphasis-segment-findings
+                                    (assoc (subvec lines i end) 0 (subs line (count prefix)))
+                                    (inc i) (count prefix)))))
+            (break? i) (recur (inc i) out)
+            :else
+            (let [end (or (first (filter break? (range (inc i) n))) n)]
+              (recur end (into out (emphasis-segment-findings (subvec lines i end) (inc i) 0))))))))))
+
 (defn- check-markdown-page [lines start source-path]
   (let [n (count lines)
         fault (fn [i reason] {:line (inc i) :reason reason})]
@@ -1121,6 +1250,9 @@
                                           dependency-names registry-dependency-names}}]
    (let [st (atom {:errors [] :fence nil :section nil :in-comment false :container nil :plain nil
                    :proposals 0 :title false :presentation false :kind "Proposal" :signature nil :shown #{}})
+         prose (volatile! [])
+         record-prose! (fn [number line prefix]
+                         (vswap! prose conj {:line number :prefix prefix :text (subs line (count prefix))}))
          module-cache (atom {})
          dependency-registry (delay (dependency-names))
          err! (fn [line reason] (swap! st update :errors conj {:line line :reason reason}))
@@ -1480,7 +1612,8 @@
                  (swap! st assoc-in [:questions :fence]
                         {:char (subs opener 0 1) :size (count opener)}))
                (data-figure-line line) (err! number "data-figure-in-questions")
-               (re-find #"^ {0,3}>" line) (style! number "quote-block-in-book")))
+               :else (do (record-prose! number line "")
+                         (when (re-find #"^ {0,3}>" line) (style! number "quote-block-in-book")))))
 
            container
            (cond
@@ -1682,6 +1815,7 @@
                                (re-find #"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*\z" line))]
                  (if heading
                    (let [level (count (nth heading 1)) text (nth heading 2)]
+                     (record-prose! number line "")
                      (when (and (section) (<= level (:level (section)))) (finish!))
                      (cond
                        (and (= level 4) (re-find #"^Proposal\b" text))
@@ -1757,6 +1891,9 @@
                          (= "Account" (:kind @st)) nil
 
                          :else (err! number "text-outside-proposal-without-module")))
+                     (when (or (= "Account" (:kind @st))
+                               (and (section) (some-> (:path (section)) (str/ends-with? ".md"))))
+                       (record-prose! number line (if (section) (or (re-find #"^(?:[+-] |  )" line) "") "")))
                      (when (re-find #"^ {0,3}>" line) (style! number "quote-block-in-book"))
                      (when (and (section) (str/starts-with? line "**Comment**"))
                        (err! number "comment-container-required"))
@@ -1769,7 +1906,14 @@
        (err! (:line c) (str "unclosed-" (name (:kind c)) "-container")))
      (when (and (zero? (:proposals @st)) (not= "Account" (:kind @st)) (not module-review?)) (err! 1 "missing-proposal"))
      (when-let [f (:fence @st)] (err! (:line f) "unclosed-code-fence"))
-     (vec (sort-by :line (:errors @st)))))
+     ;; A gap in recorded rows, or a change's other side, ends the prose block.
+     (let [lints (for [rows (->> @prose
+                                 (map-indexed (fn [i row] [(vector (- (:line row) i) (:prefix row)) row]))
+                                 (partition-by first) (map #(mapv second %)))
+                       :let [{:keys [line prefix]} (first rows)]
+                       finding (markdown-emphasis-findings (mapv :text rows) 0)]
+                   (-> finding (update :line + (dec line)) (update :column + (count prefix))))]
+       (vec (sort-by :line (into (:errors @st) lints))))))
 
 (defn- advisory? [finding]
   (= :advisory (:severity finding)))
@@ -1787,7 +1931,9 @@
          {:keys [type body-start error]} (declared-page-controls lines)]
      (cond
        error [error]
-       (#{"Plain" "NewModule"} type) (check-markdown-page lines body-start (:source-path opts))
+       (#{"Plain" "NewModule"} type) (->> (into (check-markdown-page lines body-start (:source-path opts))
+                                               (markdown-emphasis-findings lines body-start))
+                                         (sort-by :line) vec)
        (= "ModuleEdit" type) (check-structured-book
                               (into (vec (repeat body-start "")) (subvec lines body-start)) opts)
        :else (check-structured-book lines opts)))))

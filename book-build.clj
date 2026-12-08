@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.21")
+(def version "0.1.22")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -943,6 +943,13 @@
 
 (defn- code-class [lang] (let [lang (sketch-base lang)] (get langs lang (if (= "" lang) "text" lang))))
 
+(defn- fence-language-attr [lang]
+  (when (book-check/ethos-sketch? lang)
+    (str " data-fence-language=\"" (esc-attr lang) "\"")))
+
+(defn- block-id-attr [id]
+  (when id (str " id=\"" (esc-attr id) "\"")))
+
 (declare check-rendered-ethos! check-signed-ethos! guess-code-language)
 (def ^:dynamic *validate-rendered-ethos* true)
 (def ^:dynamic *changed-ethos-is-fragment*
@@ -958,13 +965,14 @@
   ([lang lines] (code-html lang lines nil))
   ([lang lines sign]
    (let [lines (vec lines)
-         lang (if (= lang "") (or (guess-code-language lines) "text") lang)]
-     (case sign
-       "-" nil
-       "+" (check-signed-ethos! lang lines)
-       (check-rendered-ethos! lang lines))
+         lang (if (= lang "") (or (guess-code-language lines) "text") lang)
+         id (case sign
+              "-" nil
+              "+" (check-signed-ethos! lang lines)
+              (check-rendered-ethos! lang lines))]
      (str "<pre" (case sign "+" " class=\"code-add\"" "-" " class=\"code-del\"" "")
-          "><code class=\"language-" (esc-attr (code-class lang)) "\">"
+          (block-id-attr id) "><code class=\"language-" (esc-attr (code-class lang)) "\""
+          (fence-language-attr lang) ">"
           (str/join "\n" (or (highlight-lines lang lines) (map esc lines)))
           "</code></pre>"))))
 
@@ -1063,7 +1071,7 @@
       :else
       (let [side (fn [k] (mapv second (filter #(#{k :ctx} (first %)) items)))
             old (side :del) new (side :add)
-            _ (check-signed-ethos! lang new)
+            id (check-signed-ethos! lang new)
             old-h (or (highlight-lines lang old) (mapv esc old))
             new-h (or (highlight-lines lang new) (mapv esc new))
             rows (loop [[[k [a b]] & more] (paired-runs items :del :add) o 0 n 0 out []]
@@ -1075,7 +1083,8 @@
                      :del (recur more (inc o) n (conj out (str "<span class=\"ln ln-del\">" (old-h o) "\n</span>")))
                      :add (recur more o (inc n) (conj out (str "<span class=\"ln ln-add\">" (new-h n) "\n</span>")))
                      (recur more (inc o) (inc n) (conj out (str "<span class=\"ln\">" (new-h n) "\n</span>")))))]
-        (str "<pre class=\"code-diff\"><code class=\"language-" (esc-attr (code-class lang)) "\">"
+        (str "<pre class=\"code-diff\"" (block-id-attr id) "><code class=\"language-"
+             (esc-attr (code-class lang)) "\"" (fence-language-attr lang) ">"
              (apply str rows) "</code></pre>")))))
 
 ;; Markdown is never shown in a code block: a fence labelled markdown or md, and
@@ -1844,6 +1853,10 @@
   when rendering an internal preview or collecting figures."
   nil)
 
+(def ^:dynamic *next-ethos-warning-block*
+  "Allocates a unique anchor in the page receiving this warning."
+  nil)
+
 (defn- sh [& args]
   (let [p (.start (doto (ProcessBuilder. ^java.util.List (vec args))
                     (.redirectErrorStream true)))
@@ -2050,7 +2063,9 @@
   [language lines]
   (when (and *record-ethos-finding* *validate-rendered-ethos* (= language "ethos"))
     (when-let [finding (ethos-finding (or *rendered-ethos-reference* *ethos-zero*) (str/join "\n" lines))]
-      (*record-ethos-finding* finding))))
+      (let [id (when *next-ethos-warning-block* (*next-ethos-warning-block*))]
+        (*record-ethos-finding* (cond-> finding id (str " [rendered block #" id "]")))
+        id))))
 
 (defn check-signed-ethos!
   "A signed excerpt is highlighted as authored. Only a root-headed document
@@ -2735,9 +2750,11 @@
 
 (defn- publish! [src-path out-path code-path args]
   (let [findings (volatile! [])
+        ethos-warning-block (volatile! 0)
         directory? (fs/directory? src-path)
         html (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
-                       *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])]
+                       *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])
+                       *next-ethos-warning-block* #(str "ethos-warning-" (vswap! ethos-warning-block inc))]
                (let [prior (optional-prior args)
                      code (page-code code-path)]
                  (if directory?

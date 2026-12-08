@@ -594,7 +594,8 @@
          (let [r (run "--ethos-zero" fake "--ethos-zero-real" fake)]
           (is (= 0 (:exit r)) (:err r))
           (is (str/includes? (:err r) "book-build: Ethos check warning: ethos rejected: Rejected.{ { 1 1 } Refuser }"))
-          (is (str/includes? (slurp out) "language-ethos"))
+          (is (str/includes? (:err r) "[rendered block #ethos-warning-1]"))
+          (is (str/includes? (slurp out) "<pre id=\"ethos-warning-1\"><code class=\"language-ethos\""))
           (is (not (str/includes? (slurp out) "Rejected."))))
          (finally (fs/delete-tree dir)))))
 
