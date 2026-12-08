@@ -36,36 +36,69 @@
       ]
     },
     "sizes": {
-      "width": 700,
+      "width": 280,
       "height": 500,
       "maxDimension": 12000,
       "attempts": 10,
       "growthPercent": 40,
-      "labelFontSize": 14,
+      "labelFontSize": 16,
       "labelPadding": 12,
       "titleFontSize": 18,
       "titlePadding": 12,
       "tickLength": 5,
       "axisLineWidth": 2,
       "plotReservedSpacePercent": 48,
-      "dataLabelFontSize": 14,
+      "dataLabelFontSize": 16,
       "dataLabelOutline": 3,
       "lineWidth": 5,
       "labelGap": 4,
       "fontFamily": "DejaVu Sans, sans-serif",
-      "categoryRotation": 45,
-      "pointLabelOffset": 30,
-      "outerPaddingPx": 4
+      "categoryRotation": 90,
+      "pointLabelOffset": 33,
+      "outerPaddingPx": 4,
+      "barValueOffset": 26
     },
     "minTextContrast": 4.5,
-    "minSeriesContrast": 3
+    "minSeriesContrast": 3,
+    "compact": {
+      "categoryLabelPx": 82,
+      "pointLabelPx": 56,
+      "titleLabelPx": 232,
+      "axisTitlePx": 204,
+      "numericAxisTitlePx": 124,
+      "labelPadding": 8,
+      "horizontalPlotReservedSpacePercent": 38,
+      "verticalPlotReservedSpacePercent": 57,
+      "fractionDigits": 1,
+      "ellipsis": "\u2026",
+      "units": [
+        {
+          "scale": 1000000000000,
+          "suffix": "T"
+        },
+        {
+          "scale": 1000000000,
+          "suffix": "B"
+        },
+        {
+          "scale": 1000000,
+          "suffix": "M"
+        },
+        {
+          "scale": 1000,
+          "suffix": "K"
+        }
+      ]
+    }
   },
   "labelWitness": {
     "widths": [
+      320,
       390,
       1200
     ],
     "height": 900,
-    "tolerancePx": 0.05
+    "tolerancePx": 0.05,
+    "readableMinPx": 14
   }
 }

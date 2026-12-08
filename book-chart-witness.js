@@ -1,6 +1,6 @@
 // Internal to the pinned browser. Mount the complete page, not a standalone SVG.
 async function bookChartWitness({html, settings}) {
-  const {widths, height, tolerancePx: t} = settings;
+  const {widths, height, tolerancePx: t, readableMinPx} = settings;
   const findings = [], views = [];
   const clean = s => s.replace(/\s+/g, ' ').trim();
 
@@ -76,7 +76,12 @@ async function bookChartWitness({html, settings}) {
             cut = clip(glyphBox(text.getExtentOfChar(n), transform), bounds);
           }
           if (cut) issue('mermaid-label-clipped', {label:value, labelLeft:full.left, visibleLeft:bounds.left});
-          labels.push({text:value, left:full.left-bounds.left, right:bounds.right-full.right});
+          const cssFont = Number.parseFloat(win.getComputedStyle(text).fontSize);
+          const fontPx = cssFont * (transform ? Math.hypot(transform.c, transform.d) : 0);
+          if (svg.getAttribute('aria-roledescription') === 'xychart' && !(fontPx >= readableMinPx)) {
+            issue('mermaid-label-below-reading-minimum', {label:value, fontPx, minimumPx:readableMinPx});
+          }
+          labels.push({text:value, fontPx, left:full.left-bounds.left, right:bounds.right-full.right});
         }
         for (const foreign of svg.querySelectorAll('foreignObject')) {
           const walk = doc.createTreeWalker(foreign, win.NodeFilter.SHOW_TEXT);

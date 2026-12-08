@@ -31,7 +31,7 @@
 (def ^:private xy-size-keys
   #{"width" "height" "maxDimension" "attempts" "growthPercent" "labelFontSize"
     "labelPadding" "titleFontSize" "titlePadding" "tickLength" "axisLineWidth"
-    "plotReservedSpacePercent" "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset" "outerPaddingPx"})
+    "plotReservedSpacePercent" "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset" "barValueOffset" "outerPaddingPx"})
 
 (defn- colour? [s] (and (string? s) (boolean (re-matches #"#[0-9a-fA-F]{6}" s))))
 
@@ -41,10 +41,28 @@
        (let [series (get palette "series")]
          (and (vector? series) (seq series) (every? colour? series)))))
 
-(defn- xy-style? [{:strs [light dark sizes minTextContrast minSeriesContrast] :as xy}]
+(def ^:private compact-xy-sizes
+  #{"categoryLabelPx" "pointLabelPx" "titleLabelPx" "axisTitlePx" "numericAxisTitlePx"
+    "labelPadding" "horizontalPlotReservedSpacePercent" "verticalPlotReservedSpacePercent"})
+
+(defn- xy-compact? [{:strs [units ellipsis fractionDigits] :as compact}]
+  (and (map? compact) (= (conj compact-xy-sizes "units" "ellipsis" "fractionDigits") (set (keys compact)))
+       (every? #(pos-int? (get compact %)) compact-xy-sizes)
+       (every? #(< (get compact %) 100) ["horizontalPlotReservedSpacePercent" "verticalPlotReservedSpacePercent"])
+       (int? fractionDigits) (<= 0 fractionDigits 6)
+       (string? ellipsis) (not (str/blank? ellipsis))
+       (vector? units) (seq units)
+       (every? (fn [{:strs [scale suffix] :as unit}]
+                 (and (= #{"scale" "suffix"} (set (keys unit)))
+                      (number? scale) (> scale 1) (string? suffix)
+                      (re-matches #"[A-Za-z]+" suffix))) units)
+       (apply > (map #(get % "scale") units))))
+
+(defn- xy-style? [{:strs [light dark sizes compact minTextContrast minSeriesContrast] :as xy}]
   (and (map? xy)
-       (= #{"light" "dark" "sizes" "minTextContrast" "minSeriesContrast"} (set (keys xy)))
+       (= #{"light" "dark" "sizes" "compact" "minTextContrast" "minSeriesContrast"} (set (keys xy)))
        (every? xy-palette? [light dark])
+       (xy-compact? compact)
        (= (count (get light "series")) (count (get dark "series")))
        (map? sizes) (= (conj xy-size-keys "fontFamily") (set (keys sizes)))
        (every? #(pos-int? (get sizes %)) xy-size-keys)
@@ -72,9 +90,10 @@
            svg " .background{fill:var(--book-xy-bg)!important}"
            svg " text{fill:var(--book-xy-fg)!important}"
            svg " :is(.left-axis,.bottom-axis,.top-axis,.right-axis) path{stroke:var(--book-xy-fg)!important}"
-           svg " .plot > g > text{font-size:" (px "dataLabelFontSize")
+           svg " .plot > g > text," svg " .plot .labels>text{font-size:" (px "dataLabelFontSize")
            "!important;stroke:var(--book-xy-bg);stroke-width:" (px "dataLabelOutline") ";paint-order:stroke fill}"
            svg ":has(.top-axis) .plot .labels>text{text-anchor:end;translate:0 -" (px "pointLabelOffset") "}"
+           svg ":has(.top-axis) .plot > [class^=bar-plot-] > text{translate:0 " (px "barValueOffset") "}"
            svg " .plot > [class^=line-plot-] > path{stroke-width:" (px "lineWidth") "!important;vector-effect:non-scaling-stroke}"
            (apply str
              (for [i (range 1 (inc (count (get light "series"))))
@@ -92,10 +111,11 @@
       (str "svg[viewBox^=\"0 0 " width " \"]:has(>.mermaid-tmp-group text)"
            "{width:" width "px!important;max-width:none!important}"))))
 
-(defn- witness-style? [{:strs [widths height tolerancePx] :as witness}]
-  (and (map? witness) (= (set (keys witness)) #{"widths" "height" "tolerancePx"})
+(defn- witness-style? [{:strs [widths height tolerancePx readableMinPx] :as witness}]
+  (and (map? witness) (= (set (keys witness)) #{"widths" "height" "tolerancePx" "readableMinPx"})
        (vector? widths) (seq widths) (every? pos-int? widths)
-       (pos-int? height) (number? tolerancePx) (<= 0 tolerancePx)))
+       (pos-int? height) (number? tolerancePx) (<= 0 tolerancePx)
+       (number? readableMinPx) (pos? readableMinPx)))
 
 (defn read-style
   "Read the page palette, look, and compact flowchart layout from the supplied JSON file."
