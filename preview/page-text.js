@@ -1,5 +1,5 @@
 (() => {
-  const blocks = [], unsupported = [];
+  const blocks = [], unsupported = [], unsupportedCharts = [];
   const text = el => el.innerText ?? el.textContent;
   const prose = (kind, el) => blocks.push({kind, text: text(el)});
   const visible = el => {
@@ -9,14 +9,14 @@
   const chart = (el) => {
     const svg = el.querySelector('svg.flowchart');
     if (!svg) {
-      unsupported.push('a Mermaid block is not a mounted flowchart');
+      unsupportedCharts.push('a Mermaid block is not a mounted flowchart');
       return;
     }
     const nodes = [...svg.querySelectorAll('g.nodes > g.node')].flatMap(node => {
       const id = /^mermaid-\d+-flowchart-(\w+)-\d+$/.exec(node.id)?.[1];
       const label = node.querySelector('.nodeLabel');
       if (!id || !label) {
-        unsupported.push('a flowchart node has no comparable rendered label/identity: ' + node.id);
+        unsupportedCharts.push('a flowchart node has no comparable rendered label/identity: ' + node.id);
         return [];
       }
       return visible(label) ? [{id, text: text(label)}] : [];
@@ -60,5 +60,5 @@
       unsupported.push('unrecognized rendered block ' + tag + '#' + el.id + '.' + el.className + ': ' + text(el).slice(0,80));
     }
   }
-  return {blocks, unsupported};
+  return {blocks, unsupported, unsupported_charts: unsupportedCharts};
 })

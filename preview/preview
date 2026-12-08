@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+export BOOK_PREVIEW_CONFIGURATION="${BOOK_PREVIEW_CONFIGURATION:-$here/preview.json}"
+font=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fontconfig"])' "$BOOK_PREVIEW_CONFIGURATION")
+export FONTCONFIG_FILE="$font"
+exec bb "$here/preview.clj" "$@"

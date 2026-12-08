@@ -3,7 +3,7 @@
             [clojure.string :as str]))
 (def root (str (fs/parent (fs/parent (fs/absolutize *file*)))))
 (load-file (str root "/book-build.clj"))
-(load-file (str root "/test/cdp.clj"))
+(load-file (str root "/preview/cdp.clj"))
 (def source "Presentation.{ «Replacement» Review }\n\n# Replacement\n\n### Proposal 1: Description · repo › a.md\n\n::: description\n- A module is being designed or judged.\n+ A module.\n:::\n\n- Entirely unrelated old passage.\n+ Fresh new wording.\n")
 (deftest a-prose-replacement-is-one-passage-even-with-no-common-words
   (let [html (book-build/render-edit source "")]

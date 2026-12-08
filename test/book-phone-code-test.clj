@@ -2,7 +2,7 @@
 ;; Run: bb test/book-phone-code-test.clj [BOOK-CODE.html]
 ;; Chromium is the CHROMIUM environment variable if set, else `chromium` on PATH.
 ;; Without one:  CHROMIUM=$(nix build nixpkgs#chromium --no-link --print-out-paths)/bin/chromium bb test/book-phone-code-test.clj
-;; The browser is driven over the Chrome DevTools Protocol (test/cdp.clj).
+;; The browser is driven over the Chrome DevTools Protocol (preview/cdp.clj).
 (ns book-phone-code-test
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
@@ -58,9 +58,9 @@
           outsideHeadingDisplay: getComputedStyle(document.querySelector('#outside-heading')).display };
       })")
 
-;; ---- DevTools protocol over a WebSocket: test/cdp.clj ----
+;; ---- DevTools protocol over a WebSocket: preview/cdp.clj ----
 
-(load-file (str (fs/path root "test" "cdp.clj")))
+(load-file (str (fs/path root "preview" "cdp.clj")))
 (def connect cdp/connect)
 (def chromium-binary cdp/chromium-binary)
 (def launch cdp/launch)

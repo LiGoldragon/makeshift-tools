@@ -11,7 +11,7 @@
             [clojure.test :refer [deftest is run-tests]]))
 
 (def root (str (fs/parent (fs/parent (fs/absolutize *file*)))))
-(load-file (str (fs/path root "test" "cdp.clj")))
+(load-file (str (fs/path root "preview" "cdp.clj")))
 (load-file (str (fs/path root "book-build.clj")))
 
 (def figures (str (fs/path root "test" "fixtures" "figures")))
