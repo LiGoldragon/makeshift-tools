@@ -139,7 +139,7 @@ async function bookFitXY({front, body, style, css}) {
           return {fault:'mermaid-xychart-contrast'};
         }
       }
-      return {source};
+      return {source, width};
     }
     if (!rotation && crowdedCategories && sizes.categoryRotation) {
       rotation = sizes.categoryRotation;

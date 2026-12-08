@@ -31,7 +31,7 @@
 (def ^:private xy-size-keys
   #{"width" "height" "maxDimension" "attempts" "growthPercent" "labelFontSize"
     "labelPadding" "titleFontSize" "titlePadding" "tickLength" "axisLineWidth"
-    "plotReservedSpacePercent" "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset"})
+    "plotReservedSpacePercent" "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset" "outerPaddingPx"})
 
 (defn- colour? [s] (and (string? s) (boolean (re-matches #"#[0-9a-fA-F]{6}" s))))
 
@@ -68,6 +68,7 @@
       (str svg (swatches light)
            "@media(prefers-color-scheme:dark){" (dark-rule ":root:not([data-theme=light])") "}"
            (dark-rule ":root[data-theme=dark]")
+           svg "{box-sizing:border-box;overflow:visible;padding:" (px "outerPaddingPx") "}"
            svg " .background{fill:var(--book-xy-bg)!important}"
            svg " text{fill:var(--book-xy-fg)!important}"
            svg " :is(.left-axis,.bottom-axis,.top-axis,.right-axis) path{stroke:var(--book-xy-fg)!important}"
@@ -82,6 +83,20 @@
                (str series " > :is(rect,circle){fill:" colour ";stroke:" colour "}"
                     series " > path{stroke:" colour "}")))))))
 
+(defn xy-measure-css [widths]
+  ;; Mermaid reads CSS pixels from temporary SVG text, then distances its
+  ;; axes in viewBox units. The final SVG remains proportional; it has no
+  ;; temporary text. This also applies when the artifact chooses a new mount.
+  (apply str
+    (for [width (sort (set widths))]
+      (str "svg[viewBox^=\"0 0 " width " \"]:has(>.mermaid-tmp-group text)"
+           "{width:" width "px!important;max-width:none!important}"))))
+
+(defn- witness-style? [{:strs [widths height tolerancePx] :as witness}]
+  (and (map? witness) (= (set (keys witness)) #{"widths" "height" "tolerancePx"})
+       (vector? widths) (seq widths) (every? pos-int? widths)
+       (pos-int? height) (number? tolerancePx) (<= 0 tolerancePx)))
+
 (defn read-style
   "Read the page palette, look, and compact flowchart layout from the supplied JSON file."
   [path]
@@ -90,24 +105,29 @@
                    (catch Exception e (throw (ex-info "mermaid-style-unavailable" {:path path} e))))
         classes (get style "classDefs" [])
         look (get style "look")
-        xy (if (and (map? style) (contains? style "xyChart"))
-             (get style "xyChart")
-             (when (not= path (str default-path))
-               (:xy-chart (read-style nil))))
+        fallback (when (not= path (str default-path))
+                   (delay (read-style nil)))
+        setting (fn [key field]
+                  (if (and (map? style) (contains? style key))
+                    (get style key)
+                    (when fallback (get @fallback field))))
+        xy (setting "xyChart" :xy-chart)
+        witness (setting "labelWitness" :label-witness)
         layout (get style "flowchartLayout")
         definitions (when (and (vector? classes) (every? string? classes))
                       (mapv #(let [line (str/replace % #";[ \t]*$" "")]
                                (when-not (re-find #"[\r\n;]" line) (class-definition line)))
                             classes))
         names (vec (mapcat :names definitions))]
-    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout" "xyChart"} (keys style))
+    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout" "xyChart" "labelWitness"} (keys style))
                    definitions (every? #(and % (complete-class? %)) definitions)
                    (= (count names) (count (distinct names)))
                    (or (nil? look) (#{"classic" "neo" "handDrawn"} look))
                    (or (nil? layout) (compact-layout? layout))
-                   (or (not (contains? style "xyChart")) (xy-style? xy)))
+                   (or (not (contains? style "xyChart")) (xy-style? xy))
+                   (witness-style? witness))
       (throw (ex-info "invalid-mermaid-style" {:path path})))
-    {:class-defs classes :look look :flowchart-layout layout :xy-chart xy}))
+    {:class-defs classes :look look :flowchart-layout layout :xy-chart xy :label-witness witness}))
 
 (defn- front-matter [source]
   (let [lines (str/split source #"\n" -1)

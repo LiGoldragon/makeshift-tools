@@ -54,9 +54,18 @@
       "labelGap": 4,
       "fontFamily": "DejaVu Sans, sans-serif",
       "categoryRotation": 45,
-      "pointLabelOffset": 30
+      "pointLabelOffset": 30,
+      "outerPaddingPx": 4
     },
     "minTextContrast": 4.5,
     "minSeriesContrast": 3
+  },
+  "labelWitness": {
+    "widths": [
+      390,
+      1200
+    ],
+    "height": 900,
+    "tolerancePx": 0.05
   }
 }

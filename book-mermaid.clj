@@ -69,26 +69,36 @@
         (when (= bundle-sha256 (fingerprint bytes))
           (run-page chromium bytes page))))))
 
-(def ^:private xy-fit-js (fs/path (fs/parent (fs/absolutize *file*)) "book-xy-chart-fit.js"))
+(def ^:private assets-dir (fs/parent (fs/absolutize *file*)))
 
-(defn fit-xychart [xy-input style css]
+(defn- run-browser-script [asset function input fault]
   (try
     (or
      (run-pinned-page
       (str "<!doctype html><meta charset=\"utf-8\">"
            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src file: 'unsafe-inline'; style-src 'unsafe-inline'\">"
            "<body><pre id=\"book-result\"></pre><script src=\"mermaid.js\"></script><script>"
-           (slurp (str xy-fit-js) :encoding "UTF-8")
+           (slurp (str (fs/path assets-dir asset)) :encoding "UTF-8")
            "\n(async () => {const out = document.getElementById('book-result'); try {"
            "const input = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(Uint8Array.from(atob('"
-           (charset64 (json/generate-string (assoc xy-input :style style :css css)))
+           (charset64 (json/generate-string input))
            "'), c => c.charCodeAt(0))));"
-           "out.textContent = JSON.stringify(await bookFitXY(input));"
-           "} catch (error) {out.textContent = JSON.stringify({fault:'mermaid-xychart-render',"
+           "out.textContent = JSON.stringify(await " function "(input));"
+           "} catch (error) {out.textContent = JSON.stringify({fault:" (json/generate-string fault) ","
            "detail:String(error?.message ?? error).slice(0,512)});}"
            "out.dataset.status = 'ok';})();</script></body>"))
-     {:fault "mermaid-xychart-renderer-unavailable"})
-    (catch Exception _ {:fault "mermaid-xychart-renderer-unavailable"})))
+     {:fault fault})
+    (catch Exception _ {:fault fault})))
+
+(defn fit-xychart [xy-input style css]
+  (run-browser-script "book-xy-chart-fit.js" "bookFitXY"
+                      (assoc xy-input :style style :css css) "mermaid-xychart-render"))
+
+(defn observe-drawn-charts
+  "Render the finished page at the configured widths, and measure each full label."
+  [html settings]
+  (run-browser-script "book-chart-witness.js" "bookChartWitness" {:html html :settings settings}
+                      "mermaid-label-check-unavailable"))
 
 (defn check-charts
   "Check a batch of authored sources with the actual pinned Mermaid grammar.
