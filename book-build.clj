@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.22")
+(def version "0.1.23")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -1099,11 +1099,26 @@
 
 (def ^:dynamic *chart-style* nil)
 (def ^:dynamic *record-chart* nil)
+(def ^:dynamic *xy-chart-used* nil)
+
+(defn- fit-chart [{:keys [xy-input] :as prepared}]
+  (if-not xy-input
+    prepared
+    (let [style (:xy-chart *chart-style*)
+          {:keys [source fault detail]} (book-mermaid/fit-xychart xy-input style (book-chart-style/xy-css style))]
+      (if fault
+        (let [finding (cond-> {:reason fault} detail (assoc :detail detail))]
+          (if *record-chart*
+            (update prepared :findings conj finding)
+            (throw (ex-info (cond-> fault detail (str ": " detail)) finding))))
+        (assoc prepared :source source)))))
+
 (defn- mermaid-html [lines]
   (let [authored (str/join "\n" lines)
         {:keys [source] :as prepared} (if *chart-style*
-                                        (book-chart-style/prepare-chart *chart-style* authored)
+                                        (fit-chart (book-chart-style/prepare-chart *chart-style* authored))
                                         {:source authored :findings []})]
+    (when (and *xy-chart-used* (:xy-input prepared)) (vreset! *xy-chart-used* true))
     (when *record-chart* (*record-chart* (assoc prepared :authored authored)))
     ;; The HTML parser consumes the first LF after a pre opener.
     (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
@@ -2751,8 +2766,10 @@
 (defn- publish! [src-path out-path code-path args]
   (let [findings (volatile! [])
         ethos-warning-block (volatile! 0)
+        xy-chart-used (volatile! false)
         directory? (fs/directory? src-path)
-        html (binding [*record-render-finding* #(vswap! findings conj [%1 %2])
+        html (binding [*xy-chart-used* xy-chart-used
+                       *record-render-finding* #(vswap! findings conj [%1 %2])
                        *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])
                        *next-ethos-warning-block* #(str "ethos-warning-" (vswap! ethos-warning-block inc))]
                (let [prior (optional-prior args)
@@ -2762,7 +2779,10 @@
                    (do (when prior
                          (*record-render-finding* "prior comparison unavailable"
                                                   "prior-proposal-requires-proposal-directory"))
-                       (build (read-text src-path) code)))))]
+                       (build (read-text src-path) code)))))
+        html (if @xy-chart-used
+               (str html "\n<style>" (book-chart-style/xy-css (:xy-chart *chart-style*)) "</style>\n")
+               html)]
     (spit out-path html :encoding "UTF-8")
     (doseq [[context finding] @findings] (report-finding! context finding))
     (report-check! "built page check" #(book-check/check-built-page html))

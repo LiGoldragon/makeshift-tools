@@ -1,8 +1,62 @@
 {
-  "flowchartLayout": {"labelColumns": 12, "nodeSpacing": 4, "rankSpacing": 14, "padding": 4},
+  "flowchartLayout": {
+    "labelColumns": 12,
+    "nodeSpacing": 4,
+    "rankSpacing": 14,
+    "padding": 4
+  },
   "classDefs": [
     "classDef signal fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a",
     "classDef op fill:#dcfce7,stroke:#15803d,color:#14532d",
     "classDef warn fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d"
-  ]
+  ],
+  "xyChart": {
+    "light": {
+      "background": "#FFFFFF",
+      "text": "#172337",
+      "series": [
+        "#0063A6",
+        "#A03912",
+        "#176842",
+        "#673D9C",
+        "#8B2458",
+        "#4E5C16"
+      ]
+    },
+    "dark": {
+      "background": "#141D28",
+      "text": "#EEF4FC",
+      "series": [
+        "#62C5FF",
+        "#FF9F6C",
+        "#74E2AD",
+        "#C7A9FF",
+        "#FF9CD1",
+        "#D4E778"
+      ]
+    },
+    "sizes": {
+      "width": 700,
+      "height": 500,
+      "maxDimension": 12000,
+      "attempts": 10,
+      "growthPercent": 40,
+      "labelFontSize": 14,
+      "labelPadding": 12,
+      "titleFontSize": 18,
+      "titlePadding": 12,
+      "tickLength": 5,
+      "axisLineWidth": 2,
+      "plotReservedSpacePercent": 48,
+      "dataLabelFontSize": 14,
+      "dataLabelOutline": 3,
+      "lineWidth": 5,
+      "labelGap": 4,
+      "fontFamily": "DejaVu Sans, sans-serif",
+      "categoryRotation": 45,
+      "pointLabelOffset": 30
+    },
+    "minTextContrast": 4.5,
+    "minSeriesContrast": 3
+  }
 }

@@ -34,14 +34,14 @@
        "} catch (_) { out.dataset.status = 'unavailable'; }"
        "})();</script></body>"))
 
-(defn- parse-batch [chromium verified-bytes charts]
+(defn- run-page [chromium verified-bytes page]
   (let [work (fs/create-temp-dir (cond-> {:prefix "book-mermaid-"}
                                     (System/getenv "TMPDIR")
                                     (assoc :dir (System/getenv "TMPDIR"))))]
     (try
       (let [html (fs/path work "parse.html")
             _ (fs/write-bytes (fs/path work "mermaid.js") verified-bytes)
-            _ (spit (str html) (parser-page charts) :encoding "UTF-8")
+            _ (spit (str html) page :encoding "UTF-8")
             env (into {} (map (fn [k] [k (str work)]))
                       ["XDG_CACHE_HOME" "XDG_CONFIG_HOME" "XDG_DATA_HOME"])
             p (process/process
@@ -57,11 +57,38 @@
         (when (and (not= result ::timeout) (zero? (:exit result)))
           (when-let [node (.selectFirst (org.jsoup.Jsoup/parse (:out result))
                                        "#book-result[data-status=ok]")]
-            (let [results (json/parse-string-strict (.wholeText node))]
-              (when (and (vector? results) (= (count charts) (count results))
-                         (every? #(or (nil? %) (string? %)) results))
-                results)))))
+            (json/parse-string-strict (.wholeText node) true))))
       (finally (fs/delete-tree work)))))
+
+(defn- run-pinned-page [page]
+  (let [bundle (System/getenv "BOOK_MERMAID_BUNDLE")
+        chromium (System/getenv "BOOK_MERMAID_CHROMIUM")]
+    (when (and bundle chromium (fs/regular-file? bundle)
+               (fs/absolute? chromium) (fs/executable? chromium))
+      (let [bytes (fs/read-all-bytes bundle)]
+        (when (= bundle-sha256 (fingerprint bytes))
+          (run-page chromium bytes page))))))
+
+(def ^:private xy-fit-js (fs/path (fs/parent (fs/absolutize *file*)) "book-xy-chart-fit.js"))
+
+(defn fit-xychart [xy-input style css]
+  (try
+    (or
+     (run-pinned-page
+      (str "<!doctype html><meta charset=\"utf-8\">"
+           "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src file: 'unsafe-inline'; style-src 'unsafe-inline'\">"
+           "<body><pre id=\"book-result\"></pre><script src=\"mermaid.js\"></script><script>"
+           (slurp (str xy-fit-js) :encoding "UTF-8")
+           "\n(async () => {const out = document.getElementById('book-result'); try {"
+           "const input = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(Uint8Array.from(atob('"
+           (charset64 (json/generate-string (assoc xy-input :style style :css css)))
+           "'), c => c.charCodeAt(0))));"
+           "out.textContent = JSON.stringify(await bookFitXY(input));"
+           "} catch (error) {out.textContent = JSON.stringify({fault:'mermaid-xychart-render',"
+           "detail:String(error?.message ?? error).slice(0,512)});}"
+           "out.dataset.status = 'ok';})();</script></body>"))
+     {:fault "mermaid-xychart-renderer-unavailable"})
+    (catch Exception _ {:fault "mermaid-xychart-renderer-unavailable"})))
 
 (defn check-charts
   "Check a batch of authored sources with the actual pinned Mermaid grammar.
@@ -69,16 +96,9 @@
   [charts]
   (if (empty? charts)
     []
-    (let [bundle (System/getenv "BOOK_MERMAID_BUNDLE")
-          chromium (System/getenv "BOOK_MERMAID_CHROMIUM")
-          results (try
-                    (when (and bundle chromium (fs/regular-file? bundle)
-                               (fs/absolute? chromium) (fs/executable? chromium))
-                      (let [bytes (fs/read-all-bytes bundle)]
-                        (when (= bundle-sha256 (fingerprint bytes))
-                          (parse-batch chromium bytes charts))))
-                    (catch Exception _ nil))]
-      (if results
+    (let [results (try (run-pinned-page (parser-page charts)) (catch Exception _ nil))]
+      (if (and (vector? results) (= (count charts) (count results))
+               (every? #(or (nil? %) (string? %)) results))
         (into [] (keep-indexed (fn [i reason]
                                  (when reason {:chart (inc i) :reason "invalid-mermaid-chart"
                                                :detail reason}))) results)

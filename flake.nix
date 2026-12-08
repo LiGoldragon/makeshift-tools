@@ -67,6 +67,7 @@
           ./book-fence-languages.json
           ./book-grammars.json
           ./book-mermaid.clj
+          ./book-xy-chart-fit.js
           ./book-proposal.clj
           ./book-tools.clj
         ];
@@ -76,13 +77,13 @@
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
-          version = "0.1.26";
+          version = "0.1.27";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH
             export BOOK_ETHOS=${environment.BOOK_ETHOS}
             export BOOK_GRAMMARS=${environment.BOOK_GRAMMARS}
-            ${pkgs.lib.optionalString (name == "book-check") ''
+            ${pkgs.lib.optionalString (name == "book-check" || name == "book-build") ''
               export BOOK_MERMAID_BUNDLE=${environment.BOOK_MERMAID_BUNDLE}
               export BOOK_MERMAID_CHROMIUM=${environment.BOOK_MERMAID_CHROMIUM}
               export FONTCONFIG_FILE=${environment.FONTCONFIG_FILE}

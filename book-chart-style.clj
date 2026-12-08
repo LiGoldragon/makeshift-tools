@@ -28,6 +28,60 @@
        (pos-int? (get layout "labelColumns"))
        (every? #(and (int? %) (not (neg? %))) (map layout spacing-keys))))
 
+(def ^:private xy-size-keys
+  #{"width" "height" "maxDimension" "attempts" "growthPercent" "labelFontSize"
+    "labelPadding" "titleFontSize" "titlePadding" "tickLength" "axisLineWidth"
+    "plotReservedSpacePercent" "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset"})
+
+(defn- colour? [s] (and (string? s) (boolean (re-matches #"#[0-9a-fA-F]{6}" s))))
+
+(defn- xy-palette? [palette]
+  (and (map? palette) (= #{"background" "text" "series"} (set (keys palette)))
+       (every? colour? (map palette ["background" "text"]))
+       (let [series (get palette "series")]
+         (and (vector? series) (seq series) (every? colour? series)))))
+
+(defn- xy-style? [{:strs [light dark sizes minTextContrast minSeriesContrast] :as xy}]
+  (and (map? xy)
+       (= #{"light" "dark" "sizes" "minTextContrast" "minSeriesContrast"} (set (keys xy)))
+       (every? xy-palette? [light dark])
+       (= (count (get light "series")) (count (get dark "series")))
+       (map? sizes) (= (conj xy-size-keys "fontFamily") (set (keys sizes)))
+       (every? #(pos-int? (get sizes %)) xy-size-keys)
+       (<= (max (get sizes "width") (get sizes "height")) (get sizes "maxDimension"))
+       (< (get sizes "plotReservedSpacePercent") 100)
+       (<= (get sizes "categoryRotation") 90)
+       (let [font (get sizes "fontFamily")]
+         (and (string? font) (re-matches #"[A-Za-z0-9 ,_-]+" font)))
+       (every? #(and (number? %) (< 1 % 21.01)) [minTextContrast minSeriesContrast])))
+
+(defn xy-css
+  "Theme the platform's live xychart SVG, without changing other Mermaid kinds."
+  [{:strs [light dark sizes] :as style}]
+  (when style
+    (let [svg "svg[aria-roledescription=xychart]"
+          px #(str (get sizes %) "px")
+          swatches (fn [{:strs [background text series]}]
+                     (str "{--book-xy-bg:" background ";--book-xy-fg:" text ";"
+                          (apply str (map-indexed #(str "--book-xy-series-" (inc %1) ":" %2 ";") series)) "}"))
+          dark-rule (fn [selector] (str selector " " svg (swatches dark)))]
+      (str svg (swatches light)
+           "@media(prefers-color-scheme:dark){" (dark-rule ":root:not([data-theme=light])") "}"
+           (dark-rule ":root[data-theme=dark]")
+           svg " .background{fill:var(--book-xy-bg)!important}"
+           svg " text{fill:var(--book-xy-fg)!important}"
+           svg " :is(.left-axis,.bottom-axis,.top-axis,.right-axis) path{stroke:var(--book-xy-fg)!important}"
+           svg " .plot > g > text{font-size:" (px "dataLabelFontSize")
+           "!important;stroke:var(--book-xy-bg);stroke-width:" (px "dataLabelOutline") ";paint-order:stroke fill}"
+           svg ":has(.top-axis) .plot .labels>text{text-anchor:end;translate:0 -" (px "pointLabelOffset") "}"
+           svg " .plot > [class^=line-plot-] > path{stroke-width:" (px "lineWidth") "!important;vector-effect:non-scaling-stroke}"
+           (apply str
+             (for [i (range 1 (inc (count (get light "series"))))
+                   :let [series (str svg " .plot > g:nth-child(" (count (get light "series")) "n+" i ")")
+                         colour (str "var(--book-xy-series-" i ")!important")]]
+               (str series " > :is(rect,circle){fill:" colour ";stroke:" colour "}"
+                    series " > path{stroke:" colour "}")))))))
+
 (defn read-style
   "Read the page palette, look, and compact flowchart layout from the supplied JSON file."
   [path]
@@ -36,19 +90,24 @@
                    (catch Exception e (throw (ex-info "mermaid-style-unavailable" {:path path} e))))
         classes (get style "classDefs" [])
         look (get style "look")
+        xy (if (and (map? style) (contains? style "xyChart"))
+             (get style "xyChart")
+             (when (not= path (str default-path))
+               (:xy-chart (read-style nil))))
         layout (get style "flowchartLayout")
         definitions (when (and (vector? classes) (every? string? classes))
                       (mapv #(let [line (str/replace % #";[ \t]*$" "")]
                                (when-not (re-find #"[\r\n;]" line) (class-definition line)))
                             classes))
         names (vec (mapcat :names definitions))]
-    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout"} (keys style))
+    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout" "xyChart"} (keys style))
                    definitions (every? #(and % (complete-class? %)) definitions)
                    (= (count names) (count (distinct names)))
                    (or (nil? look) (#{"classic" "neo" "handDrawn"} look))
-                   (or (nil? layout) (compact-layout? layout)))
+                   (or (nil? layout) (compact-layout? layout))
+                   (or (not (contains? style "xyChart")) (xy-style? xy)))
       (throw (ex-info "invalid-mermaid-style" {:path path})))
-    {:class-defs classes :look look :flowchart-layout layout}))
+    {:class-defs classes :look look :flowchart-layout layout :xy-chart xy}))
 
 (defn- front-matter [source]
   (let [lines (str/split source #"\n" -1)
@@ -219,6 +278,8 @@
                     (subvec lines (inc at))))
             :else nil))))))
 
+(defn- xy-kind? [kind] (#{"xychart" "xychart-beta"} kind))
+
 (def ^:private flowchart-kinds #{"flowchart" "graph"})
 
 (def ^:private flowchart-prose
@@ -302,4 +363,7 @@
        :else {:source (cond-> (if styled-lines (str/join "\n" styled-lines) source)
                         add-classes? (str "\n" (str/join "\n" (:class-defs style))))
               :findings []})
-     :kind kind :title (when (string? title) title))))
+     :kind kind :title (when (string? title) title)
+     :xy-input (when (and (:xy-chart style) (xy-kind? kind)
+                          (not= ::invalid parsed) (empty? findings))
+                 {:front (or parsed {}) :body body}))))
