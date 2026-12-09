@@ -1,9 +1,14 @@
 {
   "flowchartLayout": {
-    "labelColumns": 12,
+    "labelColumns": 8,
     "nodeSpacing": 4,
-    "rankSpacing": 14,
-    "padding": 4
+    "rankSpacing": 4,
+    "padding": 2,
+    "diagramPadding": 2
+  },
+  "sequenceLayout": {
+    "width": 90,
+    "actorMargin": 30
   },
   "classDefs": [
     "classDef signal fill:#dbeafe,stroke:#1d4ed8,color:#1e3a8a",
@@ -48,6 +53,9 @@
       "tickLength": 5,
       "axisLineWidth": 2,
       "plotReservedSpacePercent": 48,
+      "horizontalPlotReservedSpacePercent": 28,
+      "verticalPlotReservedSpacePercent": 64,
+      "reflowLabelPadding": 8,
       "dataLabelFontSize": 16,
       "dataLabelOutline": 3,
       "lineWidth": 5,
@@ -59,37 +67,7 @@
       "barValueOffset": 26
     },
     "minTextContrast": 4.5,
-    "minSeriesContrast": 3,
-    "compact": {
-      "categoryLabelPx": 82,
-      "pointLabelPx": 56,
-      "titleLabelPx": 232,
-      "axisTitlePx": 204,
-      "numericAxisTitlePx": 124,
-      "labelPadding": 8,
-      "horizontalPlotReservedSpacePercent": 38,
-      "verticalPlotReservedSpacePercent": 57,
-      "fractionDigits": 1,
-      "ellipsis": "\u2026",
-      "units": [
-        {
-          "scale": 1000000000000,
-          "suffix": "T"
-        },
-        {
-          "scale": 1000000000,
-          "suffix": "B"
-        },
-        {
-          "scale": 1000000,
-          "suffix": "M"
-        },
-        {
-          "scale": 1000,
-          "suffix": "K"
-        }
-      ]
-    }
+    "minSeriesContrast": 3
   },
   "labelWitness": {
     "widths": [

@@ -149,7 +149,8 @@ no chart runtime and there are no generated figure files or illustrator step.
 Changed charts retain their addition/removal margins. The live mount fits the
 whole chart proportionally at narrow widths; the page layout is in `book-code.html` (or `--code`).
 
-`book-check` runs the exact pinned Mermaid 11.16.1 parser, without drawing.
+`book-check` runs the exact pinned Mermaid 11.16.1 parser and checks the drawn
+page at the configured phone and desktop widths in both themes.
 `invalid-mermaid-chart` names the chart's ordinal and authored or configured
 form; `mermaid-parser-unavailable` is a separate refusal. The packaged checker
 provides its own parser; direct script runs may supply the pinned bundle and
@@ -157,12 +158,16 @@ Chromium with `BOOK_MERMAID_BUNDLE` and `BOOK_MERMAID_CHROMIUM`.
 
 `book-chart-style.json` configures page-wide classes and compact flowchart layout.
 Plain quoted node and edge labels can wrap at word boundaries without changing
-their words or connections; the same layout is used on phones and desktops. Pass the same optional
+their words or connections. XY charts give axes room and wrap long chart titles
+as part of the chart frame. The drawn label must match its full authored text
+across wrapped lines; clipped labels and lettering below the configured
+reading minimum fail the check. Pass the same optional
 `--chart-style FILE` to the builder and checker to replace this configuration.
 Its `classDefs` are complete Mermaid declarations with fill, stroke and color.
 A `look` may be set once for the page (`classic`, `neo` or `handDrawn`).
-Only grammars that support a declaration receive it; other chart sources stay
-as written. Authors assign classes such as `:::signal` to nodes, or use
+Only grammars that support a declaration receive it. Sequence charts can
+receive compact spacing defaults without changing their authored body.
+Authors assign classes such as `:::signal` to nodes, or use
 `class edgeId signal` for a named edge where supported. Chart-local
 `classDef`, `style`, `linkStyle`, and `look` are refused, even if identical
 to the page style. Chart theme, init directives, color theme variables, theme

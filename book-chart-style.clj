@@ -20,18 +20,25 @@
 (defn- complete-class? [definition]
   (every? (:properties definition) required-properties))
 
-(def ^:private spacing-keys ["nodeSpacing" "rankSpacing" "padding"])
+(def ^:private spacing-keys ["nodeSpacing" "rankSpacing" "padding" "diagramPadding"])
 
 (defn- compact-layout? [layout]
   (and (map? layout)
-       (= (set (keys layout)) (conj (set spacing-keys) "labelColumns"))
+       (every? (conj (set spacing-keys) "labelColumns") (keys layout))
+       (every? #(contains? layout %) ["nodeSpacing" "rankSpacing" "padding"])
        (pos-int? (get layout "labelColumns"))
-       (every? #(and (int? %) (not (neg? %))) (map layout spacing-keys))))
+       (every? #(and (int? %) (not (neg? %))) (vals (select-keys layout spacing-keys)))))
+
+(defn- sequence-layout? [layout]
+  (and (map? layout)
+       (= #{"width" "actorMargin"} (set (keys layout)))
+       (every? pos-int? (vals layout))))
 
 (def ^:private xy-size-keys
   #{"width" "height" "maxDimension" "attempts" "growthPercent" "labelFontSize"
     "labelPadding" "titleFontSize" "titlePadding" "tickLength" "axisLineWidth"
-    "plotReservedSpacePercent" "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset" "barValueOffset" "outerPaddingPx"})
+    "plotReservedSpacePercent" "horizontalPlotReservedSpacePercent" "verticalPlotReservedSpacePercent" "reflowLabelPadding"
+    "dataLabelFontSize" "dataLabelOutline" "lineWidth" "labelGap" "categoryRotation" "pointLabelOffset" "barValueOffset" "outerPaddingPx"})
 
 (defn- colour? [s] (and (string? s) (boolean (re-matches #"#[0-9a-fA-F]{6}" s))))
 
@@ -41,33 +48,15 @@
        (let [series (get palette "series")]
          (and (vector? series) (seq series) (every? colour? series)))))
 
-(def ^:private compact-xy-sizes
-  #{"categoryLabelPx" "pointLabelPx" "titleLabelPx" "axisTitlePx" "numericAxisTitlePx"
-    "labelPadding" "horizontalPlotReservedSpacePercent" "verticalPlotReservedSpacePercent"})
-
-(defn- xy-compact? [{:strs [units ellipsis fractionDigits] :as compact}]
-  (and (map? compact) (= (conj compact-xy-sizes "units" "ellipsis" "fractionDigits") (set (keys compact)))
-       (every? #(pos-int? (get compact %)) compact-xy-sizes)
-       (every? #(< (get compact %) 100) ["horizontalPlotReservedSpacePercent" "verticalPlotReservedSpacePercent"])
-       (int? fractionDigits) (<= 0 fractionDigits 6)
-       (string? ellipsis) (not (str/blank? ellipsis))
-       (vector? units) (seq units)
-       (every? (fn [{:strs [scale suffix] :as unit}]
-                 (and (= #{"scale" "suffix"} (set (keys unit)))
-                      (number? scale) (> scale 1) (string? suffix)
-                      (re-matches #"[A-Za-z]+" suffix))) units)
-       (apply > (map #(get % "scale") units))))
-
-(defn- xy-style? [{:strs [light dark sizes compact minTextContrast minSeriesContrast] :as xy}]
+(defn- xy-style? [{:strs [light dark sizes minTextContrast minSeriesContrast] :as xy}]
   (and (map? xy)
-       (= #{"light" "dark" "sizes" "compact" "minTextContrast" "minSeriesContrast"} (set (keys xy)))
+       (= #{"light" "dark" "sizes" "minTextContrast" "minSeriesContrast"} (set (keys xy)))
        (every? xy-palette? [light dark])
-       (xy-compact? compact)
        (= (count (get light "series")) (count (get dark "series")))
        (map? sizes) (= (conj xy-size-keys "fontFamily") (set (keys sizes)))
        (every? #(pos-int? (get sizes %)) xy-size-keys)
        (<= (max (get sizes "width") (get sizes "height")) (get sizes "maxDimension"))
-       (< (get sizes "plotReservedSpacePercent") 100)
+       (every? #(< (get sizes %) 100) ["plotReservedSpacePercent" "horizontalPlotReservedSpacePercent" "verticalPlotReservedSpacePercent"])
        (<= (get sizes "categoryRotation") 90)
        (let [font (get sizes "fontFamily")]
          (and (string? font) (re-matches #"[A-Za-z0-9 ,_-]+" font)))
@@ -78,17 +67,25 @@
   [{:strs [light dark sizes] :as style}]
   (when style
     (let [svg "svg[aria-roledescription=xychart]"
+          caption ".book-xy > :is(.book-xy-title,.book-xy-axis-title)"
           px #(str (get sizes %) "px")
           swatches (fn [{:strs [background text series]}]
                      (str "{--book-xy-bg:" background ";--book-xy-fg:" text ";"
                           (apply str (map-indexed #(str "--book-xy-series-" (inc %1) ":" %2 ";") series)) "}"))
           dark-rule (fn [selector] (str selector " " svg (swatches dark)))]
-      (str svg (swatches light)
+      (str caption "{margin:0;max-inline-size:" (px "width")
+           ";box-sizing:border-box;padding:" (px "outerPaddingPx") ";overflow-wrap:anywhere;"
+           "text-align:center;font:" (px "titleFontSize") " " (get sizes "fontFamily") ";"
+           "background:var(--book-xy-bg);color:var(--book-xy-fg)}"
+           svg "," caption (swatches light)
            "@media(prefers-color-scheme:dark){" (dark-rule ":root:not([data-theme=light])") "}"
            (dark-rule ":root[data-theme=dark]")
+           "@media(prefers-color-scheme:dark){:root:not([data-theme=light]) " caption (swatches dark) "}"
+           ":root[data-theme=dark] " caption (swatches dark)
            svg "{box-sizing:border-box;overflow:visible;padding:" (px "outerPaddingPx") "}"
            svg " .background{fill:var(--book-xy-bg)!important}"
            svg " text{fill:var(--book-xy-fg)!important}"
+           svg " .top-axis .title > text{text-anchor:end}"
            svg " :is(.left-axis,.bottom-axis,.top-axis,.right-axis) path{stroke:var(--book-xy-fg)!important}"
            svg " .plot > g > text," svg " .plot .labels>text{font-size:" (px "dataLabelFontSize")
            "!important;stroke:var(--book-xy-bg);stroke-width:" (px "dataLabelOutline") ";paint-order:stroke fill}"
@@ -134,20 +131,23 @@
         xy (setting "xyChart" :xy-chart)
         witness (setting "labelWitness" :label-witness)
         layout (get style "flowchartLayout")
+        sequence-layout (setting "sequenceLayout" :sequence-layout)
         definitions (when (and (vector? classes) (every? string? classes))
                       (mapv #(let [line (str/replace % #";[ \t]*$" "")]
                                (when-not (re-find #"[\r\n;]" line) (class-definition line)))
                             classes))
         names (vec (mapcat :names definitions))]
-    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout" "xyChart" "labelWitness"} (keys style))
+    (when-not (and (map? style) (every? #{"classDefs" "look" "flowchartLayout" "sequenceLayout" "xyChart" "labelWitness"} (keys style))
                    definitions (every? #(and % (complete-class? %)) definitions)
                    (= (count names) (count (distinct names)))
                    (or (nil? look) (#{"classic" "neo" "handDrawn"} look))
                    (or (nil? layout) (compact-layout? layout))
+                   (sequence-layout? sequence-layout)
                    (or (not (contains? style "xyChart")) (xy-style? xy))
                    (witness-style? witness))
       (throw (ex-info "invalid-mermaid-style" {:path path})))
-    {:class-defs classes :look look :flowchart-layout layout :xy-chart xy :label-witness witness}))
+    {:class-defs classes :look look :flowchart-layout layout :sequence-layout sequence-layout
+     :xy-chart xy :label-witness witness}))
 
 (defn- front-matter [source]
   (let [lines (str/split source #"\n" -1)
@@ -384,9 +384,12 @@
                   (wrap-flowchart-labels body (get layout "labelColumns")))
         compact? (and wrapped (not= wrapped body))
         add-layout? (and compact? (not (contains? settings "flowchart")))
+        sequence-layout (when (and (= "sequenceDiagram" kind) (not (contains? settings "sequence")))
+                          (:sequence-layout style))
         entries (cond-> []
                   add-look? (conj (str "look: " look))
-                  add-layout? (conj (str "flowchart: " (json/generate-string (select-keys layout spacing-keys)))))
+                  add-layout? (conj (str "flowchart: " (json/generate-string (select-keys layout spacing-keys))))
+                  sequence-layout (conj (str "sequence: " (json/generate-string sequence-layout))))
         front (if compact?
                 (update front :lines #(into (if-let [close (:close front)] (subvec % 0 (inc close)) [])
                                             (str/split wrapped #"\n" -1)))

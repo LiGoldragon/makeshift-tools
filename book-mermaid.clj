@@ -96,9 +96,11 @@
 
 (defn observe-drawn-charts
   "Render the finished page at the configured widths, and measure each full label."
-  [html settings]
-  (run-browser-script "book-chart-witness.js" "bookChartWitness" {:html html :settings settings}
-                      "mermaid-label-check-unavailable"))
+  ([html settings] (observe-drawn-charts html settings nil))
+  ([html settings authored]
+   (run-browser-script "book-chart-witness.js" "bookChartWitness"
+                       {:html html :settings settings :authored authored}
+                       "mermaid-label-check-unavailable")))
 
 (defn check-charts
   "Check a batch of authored sources with the actual pinned Mermaid grammar.

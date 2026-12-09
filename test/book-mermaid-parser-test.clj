@@ -109,6 +109,9 @@
         same (str/replace flow "  flowchart:" "  look: neo\n  flowchart:")
         different (str/replace same "look: neo" "look: handDrawn")
         no-class "sequenceDiagram\nAlice->>Bob: classDef signal is prose"
+        configured-sequence (str "---\nconfig:\n  sequence: "
+                                 (json/generate-string (:sequence-layout style))
+                                 "\n---\n" no-class)
         chart-pie "pie\n\"One\" : 1"
         with-class (str flow "\nclassDef signal fill:#eee,stroke:#111,color:#222")
         prepare #(book-chart-style/prepare-chart style %)
@@ -116,15 +119,16 @@
         inline-styled (:source (prepare flow-inline))]
     (is (str/starts-with? styled (str/replace flow "  flowchart:" "  look: neo\n  flowchart:")))
     (is (str/includes? inline-styled "config: {look: neo, themeVariables: {fontSize: 16px}}"))
-    (is (= [no-class chart-pie] (mapv (comp :source prepare) [no-class chart-pie])))
+    (is (= [configured-sequence chart-pie] (mapv (comp :source prepare) [no-class chart-pie])))
     (is (= ["mermaid-class-def-forbidden"] (reasons (:findings (prepare with-class)))))
     (doseq [authored [same different]]
       (is (= ["mermaid-look-forbidden"] (reasons (:findings (prepare authored))))))
     (is (= [same different with-class] (mapv (comp :source prepare) [same different with-class])))
-    (is (= [] (book-mermaid/check-charts [flow styled flow-inline inline-styled no-class chart-pie])))
+    (is (= [] (book-mermaid/check-charts
+               [flow styled flow-inline inline-styled no-class configured-sequence chart-pie])))
     (let [html (binding [book-build/*chart-style* style]
                  (book-build/build (chart-page [flow no-class chart-pie]) ""))]
-      (is (= [styled no-class chart-pie] (book-check/mermaid-sources html)))
+      (is (= [styled configured-sequence chart-pie] (book-check/mermaid-sources html)))
       (is (str/includes? html "source &lt;&amp;&gt;"))
       (is (empty? (.select (org.jsoup.Jsoup/parse html) "pre.mermaid > *, .figure, script"))))))
 

@@ -40,7 +40,7 @@
             [clojure.edn]
             [babashka.fs :as fs]))
 
-(def version "0.1.25")
+(def version "0.1.26")
 
 (def box-font "IBM Plex Sans Condensed, Arial Narrow, system-ui, sans-serif")
 (def label-font "JetBrains Mono, ui-monospace, DejaVu Sans Mono, monospace")
@@ -1105,24 +1105,30 @@
   (if-not xy-input
     prepared
     (let [style (:xy-chart *chart-style*)
-          {:keys [source width fault detail]} (book-mermaid/fit-xychart xy-input style (book-chart-style/xy-css style))]
+          {:keys [source width fault detail caption axisCaption]} (book-mermaid/fit-xychart xy-input style (book-chart-style/xy-css style))]
       (if fault
         (let [finding (cond-> {:reason fault} detail (assoc :detail detail))]
           (if *record-chart*
             (update prepared :findings conj finding)
             (throw (ex-info (cond-> fault detail (str ": " detail)) finding))))
-        (assoc prepared :source source :xy-width width)))))
+        (assoc prepared :source source :xy-width width :caption caption :axis-caption axisCaption)))))
 
 (defn- mermaid-html [lines]
   (let [authored (str/join "\n" lines)
-        {:keys [source] :as prepared} (if *chart-style*
+        {:keys [source caption axis-caption] :as prepared} (if *chart-style*
                                         (fit-chart (book-chart-style/prepare-chart *chart-style* authored))
                                         {:source authored :findings []})]
     (when (and *xy-chart-widths* (:xy-width prepared)) (vswap! *xy-chart-widths* conj (:xy-width prepared)))
     (when *record-chart* (*record-chart* (assoc prepared :authored authored)))
     ;; The HTML parser consumes the first LF after a pre opener.
-    (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
-         (esc source) "</pre>")))
+    (let [diagram (str "<pre class=\"mermaid\">" (when (str/starts-with? source "\n") "\n")
+                       (esc source) "</pre>")]
+      (if (or caption axis-caption)
+        (str "<div class=\"book-xy\">"
+             (when caption (str "<p class=\"book-xy-title\">" (esc caption) "</p>"))
+             (when axis-caption (str "<p class=\"book-xy-axis-title\">" (esc axis-caption) "</p>"))
+             diagram "</div>")
+        diagram))))
 
 (defn- chart-faults [charts]
   (let [sources (into [] (mapcat (fn [[i {:keys [authored source]}]]
@@ -1148,9 +1154,10 @@
          (book-chart-style/xy-measure-css xy-widths) "</style>\n")
     html))
 
-(defn- drawn-chart-faults [html]
+(defn- drawn-chart-faults [html charts]
   (if (and (:label-witness *chart-style*) (seq (book-check/mermaid-sources html)))
-    (let [{:keys [fault detail findings]} (book-mermaid/observe-drawn-charts html (:label-witness *chart-style*))]
+    (let [{:keys [fault detail findings]} (book-mermaid/observe-drawn-charts
+                                          html (:label-witness *chart-style*) (mapv :authored charts))]
       (if fault [(cond-> {:reason fault} detail (assoc :detail detail))] findings))
     []))
 
@@ -2700,9 +2707,9 @@
                            (book-check/check-proposal-artifact images slots actual)
                            (if (not= (mapv :source charts) (book-check/mermaid-sources actual))
                              [{:reason "proposal-artifact-mermaid-mismatch"}]
-                             (when (empty? chart-findings) (drawn-chart-faults actual)))))
+                             (when (empty? chart-findings) (drawn-chart-faults actual charts)))))
              (conj findings {:reason "proposal-artifact-unreadable-or-empty" :artifact artifact})))
-         (cond-> findings (empty? chart-findings) (into (drawn-chart-faults slots)))))
+         (cond-> findings (empty? chart-findings) (into (drawn-chart-faults slots charts)))))
      (catch clojure.lang.ExceptionInfo e [{:reason (ex-message e)}])
      (catch java.io.IOException e [{:reason (ex-message e)}]))))
 
@@ -2760,7 +2767,7 @@
             findings (chart-faults @charts)]
         (if (seq findings)
           findings
-          (drawn-chart-faults (chart-page-style html @xy-chart-widths)))))))
+          (drawn-chart-faults (chart-page-style html @xy-chart-widths) @charts))))))
 
 (defn- build-directory [directory root prior code]
   (let [{:keys [findings literal-source] :as page}
@@ -2789,8 +2796,10 @@
   (let [findings (volatile! [])
         ethos-warning-block (volatile! 0)
         xy-chart-widths (volatile! [])
+        charts (volatile! [])
         directory? (fs/directory? src-path)
         html (binding [*xy-chart-widths* xy-chart-widths
+                       *record-chart* #(vswap! charts conj %)
                        *record-render-finding* #(vswap! findings conj [%1 %2])
                        *record-ethos-finding* #(vswap! findings conj ["Ethos check warning" %])
                        *next-ethos-warning-block* #(str "ethos-warning-" (vswap! ethos-warning-block inc))]
@@ -2803,7 +2812,8 @@
                                                   "prior-proposal-requires-proposal-directory"))
                        (build (read-text src-path) code)))))
         html (chart-page-style html @xy-chart-widths)]
-    (when-let [fault (first (drawn-chart-faults html))]
+    (when-let [fault (or (first (mapcat :findings @charts))
+                         (first (drawn-chart-faults html @charts)))]
       (throw (ex-info (pr-str fault) fault)))
     (spit out-path html :encoding "UTF-8")
     (doseq [[context finding] @findings] (report-finding! context finding))
