@@ -1,8 +1,9 @@
 ;; A built book read in headless chromium at phone width, in the reader's dark
 ;; and light settings: every ink of a figure is the page text colour and every
 ;; fill the page surface, whatever colours the figure was drawn in; an excerpt of
-;; a prose module as it stands is wrapped text; a long code line scrolls inside its
-;; own box; the page opens with the key to its colours, light proposed, dark landed.
+;; a prose module as it stands is wrapped text; a long Datom line wraps in the
+;; reading column, whole, and never scrolls sideways; the page opens with the key to
+;; its colours, a single margin proposed, a double margin landed.
 ;; Run: bb test/book-theme-render-test.clj
 ;; Chromium is the CHROMIUM environment variable if set, else `chromium` on PATH.
 (ns book-theme-render-test
@@ -51,7 +52,7 @@
     proseFont: getComputedStyle(prose || shown).fontFamily, proseMono: !!shown.querySelector('pre, code[class*=language-]'),
     shownFits: shown.scrollWidth <= shown.clientWidth, proseLines: prose && Math.round(prose.getBoundingClientRect().height / parseFloat(getComputedStyle(prose).lineHeight)),
     preScrolls: pre.scrollWidth > pre.clientWidth, preRight: pre.getBoundingClientRect().right,
-    preText: pre.textContent, preShade: getComputedStyle(pre).backgroundAttachment, width: document.documentElement.clientWidth, pageWidth: document.documentElement.scrollWidth,
+    preText: pre.textContent, preLines: (c => Math.round(c.getBoundingClientRect().height / parseFloat(getComputedStyle(c).lineHeight)))(pre.querySelector('code')), width: document.documentElement.clientWidth, pageWidth: document.documentElement.scrollWidth,
     keyBeforeSheets: !!key && !!(key.compareDocumentPosition(firstSheet) & Node.DOCUMENT_POSITION_FOLLOWING),
     keyItems: key ? [...key.querySelectorAll('li')].map(li => li.textContent) : [],
     keyNote: key ? key.querySelector('.key-note').textContent : null,
@@ -99,9 +100,9 @@
             (is (not (re-find #"(?i)mono" (str (get m "proseFont")))) (w "the excerpt is in the prose font"))
             (is (get m "shownFits") (w "the excerpt never scrolls sideways"))
             (is (> (or (get m "proseLines") 0) 3) (w "the excerpt wraps to the screen"))
-            (is (get m "preScrolls") (w "a long code line scrolls inside its own box"))
+            (is (not (get m "preScrolls")) (w "a long Datom line never scrolls inside its box"))
+            (is (> (or (get m "preLines") 0) 1) (w "a long Datom line wraps in the reading column"))
             (is (<= (get m "preRight") (get m "width")) (w "the code box ends inside the screen"))
-            (is (str/starts-with? (str (get m "preShade")) "local, local, scroll, scroll") (w "a shade at the box's edge shows hidden code"))
             (is (str/includes? (get m "preText") long-code) (w "the code line is whole"))
             (is (<= (get m "pageWidth") (get m "width")) (w "the page never scrolls sideways"))
             (is (get m "keyBeforeSheets") (w "the key opens the page"))
