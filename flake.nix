@@ -23,6 +23,8 @@
         chromium
         inotify-tools
         python3
+        # setsid, which herdr-session.clj starts a Herdr server with.
+        util-linux
         git
         bash
         coreutils
@@ -78,7 +80,7 @@
       # babashka, tree-sitter, compiler, ethos-zero and grammars on its path.
       bookTools = pkgs:
         let
-          version = "0.1.33";
+          version = "0.1.34";
           environment = testEnvironment pkgs;
           command = name: pkgs.writeShellScriptBin name ''
             export PATH=${pkgs.lib.makeBinPath (runtimeInputs pkgs)}:$PATH

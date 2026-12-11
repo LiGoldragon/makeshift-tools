@@ -16,9 +16,10 @@ commands = {name: repository / (name + ".clj")
 for source in commands.values():
     if not source.is_file():
         parser.error(f"Missing source: {source}")
-flake = args.flake or "git+file://" + str(repository)
+# A percent-encoded file URL: Nix does not read a reference holding a bare space as a URL.
+flake = args.flake or "git+" + repository.as_uri()
 built = subprocess.run(["nix", "build", "--no-link", "--print-out-paths", flake + "#book-tools"],
-                       check=True, capture_output=True, text=True).stdout.split()[-1]
+                       check=True, capture_output=True, text=True).stdout.splitlines()[-1]
 args.bin_directory.mkdir(parents=True, exist_ok=True)
 for name, source in commands.items():
     target = args.bin_directory / name

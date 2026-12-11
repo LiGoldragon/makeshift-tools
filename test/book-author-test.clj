@@ -133,15 +133,43 @@
           (is (str/includes? (render edited) "changed"))
           (is (str/includes? edited "- inside")))))))
 
-(deftest installer-exposes-all-commands-from-a-path-with-spaces
+(defn- sh-quote [text] (str "'" (str/replace text "'" "'\\''") "'"))
+
+(defn- executable! [path text]
+  (spit (str path) text)
+  (fs/set-posix-file-permissions path "rwxr-xr-x"))
+
+;; The installer's nix is a stand-in on PATH that records its arguments and names
+;; a package of plain bb wrappers: the check runs inside Nix's build sandbox, where
+;; nothing can be built. The package itself is built by `nix build .#book-tools`.
+(deftest installer-exposes-all-commands-from-paths-with-spaces
   (let [directory (fs/create-temp-dir {:prefix "book install "})
+        repository (fs/path directory "book repository")
+        package (fs/path directory "built package")
+        tools (fs/path directory "nix tools")
+        calls (fs/path directory "nix calls")
         bin (str (fs/path directory "bin directory"))
-        run (fn [& args] @(process/process (vec args) {:out :string :err :string}))]
+        commands ["book-tools" "book-check" "book-build"]
+        run (fn [args env] @(process/process {:cmd (vec args) :out :string :err :string :extra-env env}))]
     (try
-      (is (zero? (:exit (run "python3" (str root "/install-book-tools") bin "--repository" root))))
-      (doseq [command ["book-tools" "book-check" "book-build"]]
+      (run! fs/create-dirs [repository (fs/path package "bin") tools])
+      (doseq [command commands :let [script (str command ".clj")]]
+        (fs/copy (fs/path root script) (fs/path repository script))
+        (executable! (fs/path package "bin" command)
+                     (str "#!/bin/sh\nexec bb " (sh-quote (str (fs/path root script))) " \"$@\"\n")))
+      (executable! (fs/path tools "nix")
+                   (str "#!/bin/sh\nprintf '%s\\n' \"$@\" > " (sh-quote (str calls))
+                        "\nprintf '%s\\n' " (sh-quote (str package)) "\n"))
+      (let [install (run ["python3" (str root "/install-book-tools") bin "--repository" (str repository)]
+                         {"PATH" (str tools ":" (System/getenv "PATH"))})]
+        (is (zero? (:exit install)) (:err install))
+        (is (= ["build" "--no-link" "--print-out-paths"
+                (str "git+file://" (str/replace (str (fs/real-path repository)) " " "%20") "#book-tools")]
+               (when (fs/exists? calls) (str/split-lines (slurp (str calls)))))
+            "the repository reaches nix as a percent-encoded file URL"))
+      (doseq [command commands]
         (is (fs/executable? (fs/path bin command))))
-      (let [result (run (str (fs/path bin "book-tools")))]
+      (let [result (run [(str (fs/path bin "book-tools"))] {})]
         (is (= 1 (:exit result)))
         (is (str/includes? (:err result) "Usage: book-tools")))
       (finally (fs/delete-tree directory)))))
