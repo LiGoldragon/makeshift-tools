@@ -2067,7 +2067,8 @@
   (str "Send.{ " faculty " Notice.«" text "» }"))
 
 (defn notice-text [tool path refusal]
-  (let [one-line (str/replace (str tool " refused " path ": " refusal) #"[\r\n]+" " ")]
+  (let [one-line (str/replace (str tool " refused" (when-not (str/blank? path) (str " " path)) ": " refusal)
+                              #"[\r\n]+" " ")]
     (str/replace one-line #"[«»]" "\"")))
 
 (defn notify-refusal!
@@ -2190,16 +2191,22 @@
            [(assoc (ex-data error) :reason (ex-message error))]
            (throw error)))))
 
+(defn- refuse!
+  "Every refusal: its errors, with any advisories, on stderr; its notice sent; its exit code returned."
+  ([source exit-code errors] (refuse! source exit-code errors nil))
+  ([source exit-code errors advisories]
+   (let [refusal (json/generate-string {:errors errors})]
+     (binding [*out* *err*]
+       (println (if (seq advisories)
+                  (json/generate-string {:errors errors :advisories advisories})
+                  refusal)))
+     (notify-refusal! "book-check" source refusal)
+     exit-code)))
+
 (defn- report-validation! [source artifact findings]
   (let [{advisories true errors false} (group-by advisory? findings)]
     (if (seq errors)
-      (let [refusal (json/generate-string {:errors errors})]
-        (binding [*out* *err*]
-          (println (if (seq advisories)
-                     (json/generate-string {:errors errors :advisories advisories})
-                     refusal)))
-        (notify-refusal! "book-check" source refusal)
-        1)
+      (refuse! source 1 errors advisories)
       (do (println (json/generate-string (cond-> {:checked true :source source}
                                           artifact (assoc :artifact artifact)
                                           (seq advisories) (assoc :advisories advisories))))
@@ -2215,26 +2222,18 @@
         directory? (and source (fs/directory? source))]
     (cond
       (or (not source) (> (count positional) 2) (not (fs/absolute? source)))
-      (do (binding [*out* *err*]
-            (println (json/generate-string {:errors [{:reason "one-absolute-source-path-required"}]})))
-          2)
+      (refuse! source 2 [{:reason "one-absolute-source-path-required"}])
       (or (> (count style-options) 1)
           (and (seq style-options) (or (str/blank? style-path) (str/starts-with? style-path "--"))))
-      (do (binding [*out* *err*]
-            (println (json/generate-string {:errors [{:reason "chart-style-path-required"}]})))
-          2)
+      (refuse! source 2 [{:reason "chart-style-path-required"}])
       (and (seq options)
            (or (not directory?)
                (not= 4 (count options))
                (not= #{"--prior-proposal" "--prior-sha256"} (set (take-nth 2 options)))
                (some #(or (str/blank? %) (str/starts-with? % "--")) (take-nth 2 (rest options)))))
-      (do (binding [*out* *err*]
-            (println (json/generate-string {:errors [{:reason "prior-proposal-and-sha256-required-for-proposal-directory"}]})))
-          2)
+      (refuse! source 2 [{:reason "prior-proposal-and-sha256-required-for-proposal-directory"}])
       (and artifact (or (not directory?) (not (fs/absolute? artifact))))
-      (do (binding [*out* *err*]
-            (println (json/generate-string {:errors [{:reason "artifact-check-requires-absolute-proposal-directory-and-html"}]})))
-          2)
+      (refuse! source 2 [{:reason "artifact-check-requires-absolute-proposal-directory-and-html"}])
       ;; A proposal directory is checked by its manifest and copies, in book-proposal.
       directory?
       (do (load-file (str (fs/path (fs/parent (fs/absolutize *file*)) "book-proposal.clj")))
@@ -2249,9 +2248,7 @@
       :else
       (let [text (try (slurp source) (catch Exception _ nil))]
         (if (nil? text)
-          (do (binding [*out* *err*]
-                (println (json/generate-string {:errors [{:reason "source-unreadable"}]})))
-              2)
+          (refuse! source 2 [{:reason "source-unreadable"}])
           (let [findings (check-findings text {:source-path source})
                 chart-findings (when (and (every? advisory? findings) (re-find #"(?i)\bmermaid\b" text))
                                  (builder!)

@@ -1418,15 +1418,16 @@
         bin (str (fs/path directory "bin"))
         sent (str (fs/path directory "sent"))
         source (str (fs/path directory "bad.md"))
-        run (fn [configuration]
-              (spit (str (fs/path directory "configuration.datom")) configuration)
-              (fs/delete-if-exists sent)
-              (let [{:keys [exit err]} (babashka.process/shell
-                                        {:continue true :out :string :err :string
-                                         :extra-env {"BOOK_NOTICE_CONFIGURATION" (str (fs/path directory "configuration.datom"))
-                                                     "PATH" (str bin ":" (System/getenv "PATH"))}}
-                                        "bb" (str (fs/path root "book-check.clj")) source)]
-                {:exit exit :err err :sent (when (fs/exists? sent) (slurp sent))}))]
+        run-with (fn [configuration arguments]
+                   (spit (str (fs/path directory "configuration.datom")) configuration)
+                   (fs/delete-if-exists sent)
+                   (let [{:keys [exit err]} (apply babashka.process/shell
+                                                   {:continue true :out :string :err :string
+                                                    :extra-env {"BOOK_NOTICE_CONFIGURATION" (str (fs/path directory "configuration.datom"))
+                                                                "PATH" (str bin ":" (System/getenv "PATH"))}}
+                                                   "bb" (str (fs/path root "book-check.clj")) arguments)]
+                     {:exit exit :err err :sent (when (fs/exists? sent) (slurp sent))}))
+        run (fn [configuration] (run-with configuration [source]))]
     (fs/create-dirs bin)
     (spit (str (fs/path bin "flow")) (str "#!/bin/sh\nprintf '%s' \"$1\" > " sent "\n"))
     (fs/set-posix-file-permissions (fs/path bin "flow") "rwxr-xr-x")
@@ -1438,6 +1439,24 @@
       (is (= 1 (:exit result)))
       (is (nil? (:sent result)) "a three-field address sends nothing")
       (is (str/includes? (:err result) "neither Off nor a faculty")))
+    (let [missing (str (fs/path directory "missing.md"))
+          result (run-with "{ Operation Book }\n" [missing])]
+      (is (= 2 (:exit result)))
+      (is (= (str "Send.{ { Operation Book } Notice.«book-check refused " missing
+                  ": {\"errors\":[{\"reason\":\"source-unreadable\"}]}» }")
+             (:sent result))
+          "an unreadable source is a refusal, and sends its notice"))
+    (let [result (run-with "{ Operation Book }\n" ["relative.md"])]
+      (is (= 2 (:exit result)))
+      (is (= (str "Send.{ { Operation Book } Notice.«book-check refused relative.md: "
+                  "{\"errors\":[{\"reason\":\"one-absolute-source-path-required\"}]}» }")
+             (:sent result))))
+    (let [result (run-with "{ Operation Book }\n" [])]
+      (is (= 2 (:exit result)))
+      (is (= (str "Send.{ { Operation Book } Notice.«book-check refused: "
+                  "{\"errors\":[{\"reason\":\"one-absolute-source-path-required\"}]}» }")
+             (:sent result))
+          "a refusal with no source names none"))
     (let [result (run "Off\n")]
       (is (= 1 (:exit result)))
       (is (nil? (:sent result)) "Off sends nothing"))

@@ -69,7 +69,8 @@ Manifest.{ «Panel.1» Proposal Opus
 `source` prints `Created by Opus.`. Older manifests may have a fifth slot
 before the entries. The tools ignore that slot and write only the current form.
 
-A refusal tells a faculty: when `book-check` refuses, it sends
+A refusal tells a faculty: whenever `book-check` refuses, an unreadable source or a wrong
+command line among its refusals, it sends
 `Send.{ <faculty> Notice.«<tool> refused <path>: <refusal>» }` through `flow` before it exits
 non-zero, naming no priority, as Flow 0.98.4 has a Send. The faculty is one datom in
 `$XDG_CONFIG_HOME/book-tools/refusal-notice.datom` (or the file `BOOK_NOTICE_CONFIGURATION`
