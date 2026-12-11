@@ -1406,10 +1406,13 @@
     (is (= refused (check (book "Created by Fable. Reviewed."))) "nothing after it")
     (is (= refused (check (book "Created by Fable\nnow."))) "one line")))
 
-(deftest a-refusal-tells-the-configured-flow
-  (is (= "{ Psyche core Opus }" (book-check/notice-address " { Psyche core Opus }\n")))
-  (is (nil? (book-check/notice-address "Off\n")))
-  (is (thrown? Exception (book-check/notice-address "Psyche")))
+(deftest a-refusal-tells-the-configured-faculty
+  (is (= "{ Operation Book }" (book-check/notice-faculty " { Operation Book }\n")))
+  (is (nil? (book-check/notice-faculty "Off\n")))
+  (is (thrown? Exception (book-check/notice-faculty "Operation")))
+  (is (thrown? Exception (book-check/notice-faculty "{ Psyche core Astra }")) "the three-field address is gone")
+  (is (= "Send.{ { Operation Book } Notice.«book-check refused /a.md: one two» }"
+         (book-check/notice-send "{ Operation Book }" (book-check/notice-text "book-check" "/a.md" "one\ntwo"))))
   (is (= "book-check refused /a.md: one two" (book-check/notice-text "book-check" "/a.md" "one\ntwo")))
   (let [directory (str (fs/create-temp-dir {:prefix "refusal-notice"}))
         bin (str (fs/path directory "bin"))
@@ -1428,9 +1431,13 @@
     (spit (str (fs/path bin "flow")) (str "#!/bin/sh\nprintf '%s' \"$1\" > " sent "\n"))
     (fs/set-posix-file-permissions (fs/path bin "flow") "rwxr-xr-x")
     (spit source "no presentation here\n")
-    (let [result (run "{ Psyche core Opus }\n")]
+    (let [result (run "{ Operation Book }\n")]
       (is (= 1 (:exit result)) "the refusal still exits non-zero")
-      (is (str/starts-with? (:sent result) "Send.{ { Psyche core Opus } Soft.Notice.«book-check refused ")))
+      (is (str/starts-with? (:sent result) "Send.{ { Operation Book } Notice.«book-check refused ")))
+    (let [result (run "{ Psyche core Astra }\n")]
+      (is (= 1 (:exit result)))
+      (is (nil? (:sent result)) "a three-field address sends nothing")
+      (is (str/includes? (:err result) "neither Off nor a faculty")))
     (let [result (run "Off\n")]
       (is (= 1 (:exit result)))
       (is (nil? (:sent result)) "Off sends nothing"))

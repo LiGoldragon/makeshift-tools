@@ -2037,27 +2037,34 @@
       (vec (sort-by :line (into errors (repeated-replacement-errors html)))))))
 
 ;; ------------------------------------------------------------ refusal notice
-;; A refusing command tells the flow the configuration names. The configuration is one datom
-;; in a file: an address, `{ Psyche core Opus }`, or `Off`. The file is BOOK_NOTICE_CONFIGURATION,
-;; else $XDG_CONFIG_HOME/book-tools/refusal-notice.datom (~/.config when unset). With no file,
-;; or an unreadable one, nothing is sent and stderr says so.
+;; A refusing command tells the faculty the configuration names. The configuration is one datom
+;; in a file: a faculty, its role and its domain, `{ Operation Book }`, or `Off`. The file is
+;; BOOK_NOTICE_CONFIGURATION, else $XDG_CONFIG_HOME/book-tools/refusal-notice.datom (~/.config
+;; when unset). With no file, or an unreadable one, nothing is sent and stderr says so. A Send
+;; names a faculty and its request, with no priority: Flow admits it as it admits any Send.
 
-(def notice-address-pattern #"\{\s*(Psyche|Mind|Field)\s+([a-z][A-Za-z0-9]*)\s+(Fable|Opus|Sonnet|Haiku|Astra|Sol|Luna|Terra)\s*\}")
+;; Role and Domain are open enums, so any two words are read; the Nexus answers a faculty it does not hold.
+(def notice-faculty-pattern #"\{\s*[A-Z][A-Za-z0-9]*\s+[A-Z][A-Za-z0-9]*\s*\}")
 
 (defn notice-configuration-path []
   (or (System/getenv "BOOK_NOTICE_CONFIGURATION")
       (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (fs/path (System/getProperty "user.home") ".config"))
                     "book-tools" "refusal-notice.datom"))))
 
-(defn notice-address
-  "The address the configuration text names: the datom text of an address, nil for Off,
+(defn notice-faculty
+  "The faculty the configuration text names: the datom text of a faculty, nil for Off,
   and a refusal when it is neither."
   [text]
   (let [text (str/trim text)]
     (cond
       (= "Off" text) nil
-      (re-matches notice-address-pattern text) text
-      :else (throw (ex-info (str "refusal notice configuration is neither Off nor an address: " text) {})))))
+      (re-matches notice-faculty-pattern text) text
+      :else (throw (ex-info (str "refusal notice configuration is neither Off nor a faculty: " text) {})))))
+
+(defn notice-send
+  "The Send that carries the notice to the faculty."
+  [faculty text]
+  (str "Send.{ " faculty " Notice.«" text "» }"))
 
 (defn notice-text [tool path refusal]
   (let [one-line (str/replace (str tool " refused " path ": " refusal) #"[\r\n]+" " ")]
@@ -2072,9 +2079,9 @@
     (try
       (if-not (fs/exists? file)
         (say "no configuration at" file)
-        (if-let [address (notice-address (slurp file))]
+        (if-let [faculty (notice-faculty (slurp file))]
           (let [result (process/shell {:continue true :out :string :err :string}
-                                      "flow" (str "Send.{ " address " Soft.Notice.«" (notice-text tool path refusal) "» }"))]
+                                      "flow" (notice-send faculty (notice-text tool path refusal)))]
             (if (zero? (:exit result)) :sent (say "flow refused:" (str/trim (str (:err result) (:out result))))))
           :off))
       (catch Exception e (say (ex-message e))))))

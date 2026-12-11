@@ -69,10 +69,11 @@ Manifest.{ «Panel.1» Proposal Opus
 `source` prints `Created by Opus.`. Older manifests may have a fifth slot
 before the entries. The tools ignore that slot and write only the current form.
 
-A refusal tells a flow: when `book-check` refuses, it sends
-`Soft.Notice.«<tool> refused <path>: <refusal>»` through `flow` before it exits non-zero. The
-address is one datom in `$XDG_CONFIG_HOME/book-tools/refusal-notice.datom` (or the file
-`BOOK_NOTICE_CONFIGURATION` names): an address such as `{ Psyche core Opus }`, or `Off`. With no
+A refusal tells a faculty: when `book-check` refuses, it sends
+`Send.{ <faculty> Notice.«<tool> refused <path>: <refusal>» }` through `flow` before it exits
+non-zero, naming no priority, as Flow 0.98.4 has a Send. The faculty is one datom in
+`$XDG_CONFIG_HOME/book-tools/refusal-notice.datom` (or the file `BOOK_NOTICE_CONFIGURATION`
+names): a role and a domain, such as `{ Operation Book }`, or `Off`. With no
 such file nothing is sent and stderr says so; tests and local work turn it off by that file.
 
 `book-build DIRECTORY` and `book-check /abs/DIRECTORY` take the directory in place of a
